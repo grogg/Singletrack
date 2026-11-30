@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
+import android.content.pm.ServiceInfo
 import android.os.Build
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
@@ -181,7 +182,7 @@ class SingletrackAppRobolectricTest {
     }
 
     @Test
-    fun `manifest does not declare foreground service or notification permissions`() {
+    fun `manifest declares ride recording foreground service and notification permissions`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         @Suppress("DEPRECATION")
         val pkgInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -198,12 +199,15 @@ class SingletrackAppRobolectricTest {
             )
         }
         val requested = pkgInfo.requestedPermissions?.toSet().orEmpty()
-        assertFalse(requested.contains(Manifest.permission.POST_NOTIFICATIONS))
-        assertFalse(requested.contains("android.permission.FOREGROUND_SERVICE"))
-        assertFalse(requested.contains("android.permission.FOREGROUND_SERVICE_LOCATION"))
-        val services = pkgInfo.services.orEmpty()
-        assertFalse(services.any { it.name.contains("RideRecordingService") })
-        assertFalse(services.any { it.foregroundServiceType != 0 })
+        assertTrue(requested.contains(Manifest.permission.POST_NOTIFICATIONS))
+        assertTrue(requested.contains("android.permission.FOREGROUND_SERVICE"))
+        assertTrue(requested.contains("android.permission.FOREGROUND_SERVICE_LOCATION"))
+        val recordingService = pkgInfo.services.orEmpty().firstOrNull {
+            it.name.contains("RideRecordingService")
+        }
+        assertNotNull("Expected RideRecordingService in manifest", recordingService)
+        assertFalse(recordingService!!.exported)
+        assertEquals(ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION, recordingService.foregroundServiceType)
     }
 
     @Test

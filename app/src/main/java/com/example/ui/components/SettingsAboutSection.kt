@@ -92,7 +92,7 @@ internal fun SettingsAboutSection() {
                     "Sends the active search center coordinates (current GPS or selected city/region) to find nearby MTB trails."
                 ),
                 labeledLine(
-                    "Location Search & Area Labels (OpenStreetMap Nominatim): ",
+                    "Location Search & Area Labels (Photon & OpenStreetMap Nominatim): ",
                     "Sends your typed place query or coordinates to resolve city/trailhead names."
                 ),
                 labeledLine(

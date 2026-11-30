@@ -4,6 +4,8 @@ import android.Manifest
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
+import android.content.Intent
+import android.os.Build
 import android.os.Bundle
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
@@ -54,6 +56,7 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -70,6 +73,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.data.bluetooth.BleCyclingSensorManager
 import com.example.data.export.GpxExporter
 import com.example.data.health.HealthConnectSyncManager
+import com.example.data.location.RideRecordingService
 import com.example.domain.model.RecordedRide
 import com.example.domain.model.RideRecordingStatus
 import com.example.ui.viewmodel.MainUiState
@@ -97,20 +101,41 @@ private enum class PickerPurpose {
 }
 
 class MainActivity : ComponentActivity() {
+    private var openRecordingFromNotification by mutableStateOf(false)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        handleNotificationIntent(intent)
         enableEdgeToEdge()
         setContent {
             SingletrackTheme {
-                SingletrackApp()
+                SingletrackApp(
+                    openRecordingFromNotification = openRecordingFromNotification,
+                    onConsumedOpenRecordingIntent = { openRecordingFromNotification = false }
+                )
             }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleNotificationIntent(intent)
+    }
+
+    private fun handleNotificationIntent(intent: Intent?) {
+        if (intent?.getBooleanExtra(RideRecordingService.EXTRA_OPEN_RECORDING_COCKPIT, false) == true) {
+            openRecordingFromNotification = true
+            intent.removeExtra(RideRecordingService.EXTRA_OPEN_RECORDING_COCKPIT)
         }
     }
 }
 
 @Composable
 fun SingletrackApp(
-    viewModel: TrailViewModel = viewModel()
+    viewModel: TrailViewModel = viewModel(),
+    openRecordingFromNotification: Boolean = false,
+    onConsumedOpenRecordingIntent: () -> Unit = {}
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val context = LocalContext.current
@@ -120,6 +145,7 @@ fun SingletrackApp(
     var pendingBlePermissionAction by remember { mutableStateOf(BlePermissionAction.CONNECT_ALL) }
     var pendingGpxExportRide by remember { mutableStateOf<RecordedRide?>(null) }
     var pendingStartGpxNavAfterPermission by remember { mutableStateOf(false) }
+    var hasAskedNotificationPermission by rememberSaveable { mutableStateOf(false) }
 
     val locationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions()
@@ -174,6 +200,37 @@ fun SingletrackApp(
         contract = PermissionController.createRequestPermissionResultContract()
     ) { grantedPermissions ->
         viewModel.onHealthConnectPermissionsResult(grantedPermissions)
+    }
+
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            viewModel.refreshRecordingNotification()
+        } else {
+            viewModel.notifyMessage(
+                "Ride notification disabled. Enable notifications in Settings to see live ride progress in the status bar."
+            )
+        }
+    }
+
+    LaunchedEffect(openRecordingFromNotification) {
+        if (openRecordingFromNotification) {
+            viewModel.selectDestination(AppDestination.RIDE)
+            viewModel.openRecordingScreen()
+            onConsumedOpenRecordingIntent()
+        }
+    }
+
+    LaunchedEffect(state.activeRide.status) {
+        if (state.activeRide.status == RideRecordingStatus.RECORDING &&
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            !RideRecordingService.canPostNotifications(context) &&
+            !hasAskedNotificationPermission
+        ) {
+            hasAskedNotificationPermission = true
+            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
     }
 
     LaunchedEffect(state.snackbarMessage) {
@@ -541,7 +598,7 @@ fun SingletrackApp(
                                         onStartGpxNavigation = startOrRequestGpxNav,
                                         topInset = topInset,
                                         bottomInset = bottomInset,
-                                        paneModifier = Modifier.weight(1f)
+                                        modifier = Modifier.weight(1f)
                                     )
                                     VerticalDivider()
                                     RideDetailPane(
@@ -555,7 +612,7 @@ fun SingletrackApp(
                                         onRequestHealthConnect = launchHcPermissions,
                                         paneTopInset = topInset,
                                         bottomInset = bottomInset,
-                                        paneModifier = Modifier.weight(1f)
+                                        modifier = Modifier.weight(1f)
                                     )
                                 }
                             } else {
@@ -570,7 +627,7 @@ fun SingletrackApp(
                                     onStartGpxNavigation = startOrRequestGpxNav,
                                     topInset = topInset,
                                     bottomInset = bottomInset,
-                                    paneModifier = Modifier.widthIn(max = 760.dp)
+                                    modifier = Modifier.widthIn(max = 760.dp)
                                 )
                             }
                         }
@@ -806,7 +863,7 @@ private fun RideMainPane(
     onStartGpxNavigation: () -> Unit,
     topInset: Dp,
     bottomInset: Dp,
-    paneModifier: Modifier = Modifier
+    modifier: Modifier = Modifier
 ) {
     RideScreen(
         activeRide = state.activeRide,
@@ -840,7 +897,7 @@ private fun RideMainPane(
         onDisableGpxFollowLocation = viewModel::disableGpxFollowLocation,
         voiceCuesEnabled = state.voiceCuesEnabled,
         onToggleVoiceCues = viewModel::setVoiceCuesEnabled,
-        modifier = paneModifier,
+        modifier = modifier,
         topInset = topInset,
         bottomInset = bottomInset
     )
@@ -858,7 +915,7 @@ private fun RideDetailPane(
     onRequestHealthConnect: () -> Unit,
     paneTopInset: Dp,
     bottomInset: Dp,
-    paneModifier: Modifier = Modifier
+    modifier: Modifier = Modifier
 ) {
     RideDetailScreen(
         ride = ride,
@@ -879,7 +936,7 @@ private fun RideDetailPane(
             }
         },
         onDeleteRide = viewModel::deleteRide,
-        modifier = paneModifier,
+        modifier = modifier,
         topInset = paneTopInset,
         bottomInset = bottomInset
     )

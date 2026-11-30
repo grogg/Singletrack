@@ -11,4 +11,13 @@
     <string name="cd_back">Navigate back</string>
     <string name="cd_refresh">Refresh location and trails</string>
     <string name="cd_search_clear">Clear search</string>
+    <string name="ride_notification_channel_name">Ride Recording</string>
+    <string name="ride_notification_channel_description">Shows live ride progress while GPS ride recording is active.</string>
+    <string name="ride_notification_title_recording">Recording Ride</string>
+    <string name="ride_notification_title_recording_trail">Recording: %1$s</string>
+    <string name="ride_notification_title_paused">Ride Paused</string>
+    <string name="ride_notification_title_paused_trail">Paused: %1$s</string>
+    <string name="ride_notification_action_pause">Pause</string>
+    <string name="ride_notification_action_resume">Resume</string>
+    <string name="ride_notification_action_finish">Finish</string>
 </resources>

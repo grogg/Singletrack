@@ -2,21 +2,29 @@ package com.example
 
 import android.Manifest
 import android.app.Application
+import android.app.Notification
+import android.app.NotificationManager
+import android.content.Intent
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.ViewModelStore
 import androidx.test.core.app.ApplicationProvider
 import com.example.data.export.GpxTrackParser
 import com.example.data.local.GpxTrackStorage
 import com.example.data.local.SingletrackDatabase
+import com.example.data.location.RideNotificationSnapshot
+import com.example.data.location.RideRecordingService
+import com.example.domain.model.MeasurementUnit
 import com.example.domain.model.RecordedRide
 import com.example.domain.model.RideRecordingStatus
 import com.example.ui.viewmodel.TrailViewModel
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
@@ -266,6 +274,137 @@ class TrailViewModelRobolectricTest {
             assertTrue(viewModel.uiState.value.placeSearchResults.isEmpty())
             assertFalse(viewModel.uiState.value.isSearchingPlaces)
         } finally {
+            store.clear()
+            Thread { SingletrackDatabase.getInstance(app).clearAllTables() }.apply {
+                start()
+                join()
+            }
+        }
+    }
+
+    @Test
+    fun `ride recording notification formats metrics units and actions for recording and paused states`() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+
+        val recordingNotification = RideRecordingService.buildNotification(
+            context = app,
+            snapshot = RideNotificationSnapshot(
+                status = RideRecordingStatus.RECORDING,
+                trailName = "The Whole Enchilada",
+                elapsedSeconds = 3725L,
+                distanceMiles = 12.34,
+                currentSpeedMph = 14.5,
+                elevationGainFeet = 1250.0,
+                measurementUnit = MeasurementUnit.IMPERIAL,
+                heartRateBpm = 152
+            )
+        )
+        assertEquals(RideRecordingService.CHANNEL_ID, recordingNotification.channelId)
+        assertTrue((recordingNotification.flags and Notification.FLAG_ONGOING_EVENT) != 0)
+        assertEquals(
+            "Recording: The Whole Enchilada",
+            recordingNotification.extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()
+        )
+        val recText = recordingNotification.extras.getCharSequence(Notification.EXTRA_TEXT)?.toString().orEmpty()
+        assertTrue(recText.contains("01:02:05"))
+        assertTrue(recText.contains("12.34 mi"))
+        assertTrue(recText.contains("14.5 mph"))
+        val bigText = recordingNotification.extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString().orEmpty()
+        assertTrue(bigText.contains("Gain +1,250 ft"))
+        assertTrue(bigText.contains("152 bpm"))
+        assertEquals(listOf("Pause", "Finish"), recordingNotification.actions.map { it.title.toString() })
+
+        val pausedMetricNotification = RideRecordingService.buildNotification(
+            context = app,
+            snapshot = RideNotificationSnapshot(
+                status = RideRecordingStatus.PAUSED,
+                trailName = null,
+                elapsedSeconds = 95L,
+                distanceMiles = 1.0,
+                currentSpeedMph = 0.0,
+                measurementUnit = MeasurementUnit.METRIC
+            )
+        )
+        assertEquals(
+            "Ride Paused",
+            pausedMetricNotification.extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()
+        )
+        val pausedText = pausedMetricNotification.extras.getCharSequence(Notification.EXTRA_TEXT)?.toString().orEmpty()
+        assertTrue(pausedText.contains("00:01:35"))
+        assertTrue(pausedText.contains("1.61 km"))
+        assertTrue(pausedText.contains("0.0 km/h"))
+        assertEquals(listOf("Resume", "Finish"), pausedMetricNotification.actions.map { it.title.toString() })
+    }
+
+    @Test
+    fun `ride recording starts notification service updates on pause and resume and stops on finish`() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        shadowOf(app).grantPermissions(
+            Manifest.permission.ACCESS_FINE_LOCATION,
+            Manifest.permission.POST_NOTIFICATIONS
+        )
+        val notificationManager = app.getSystemService(NotificationManager::class.java)
+
+        val store = ViewModelStore()
+        val viewModel = ViewModelProvider(
+            store,
+            ViewModelProvider.AndroidViewModelFactory(app)
+        )[TrailViewModel::class.java]
+
+        try {
+            viewModel.startRide(trailName = "Amasa Back")
+            ShadowLooper.idleMainLooper()
+
+            val startedServiceIntent = shadowOf(app).nextStartedService
+            assertNotNull("Expected RideRecordingService to be started", startedServiceIntent)
+            assertEquals(RideRecordingService::class.java.name, startedServiceIntent.component?.className)
+
+            val serviceController = Robolectric.buildService(RideRecordingService::class.java, startedServiceIntent)
+            serviceController.create().startCommand(0, 0)
+            ShadowLooper.idleMainLooper()
+
+            val activeNotification = shadowOf(notificationManager).getNotification(RideRecordingService.NOTIFICATION_ID)
+            assertNotNull(activeNotification)
+            assertEquals(
+                "Recording: Amasa Back",
+                activeNotification.extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()
+            )
+
+            // Pause via notification action intent
+            val pauseIntent = Intent(app, RideRecordingService::class.java).apply {
+                action = RideRecordingService.ACTION_PAUSE
+            }
+            serviceController.get().onStartCommand(pauseIntent, 0, 1)
+            ShadowLooper.idleMainLooper()
+            assertEquals(RideRecordingStatus.PAUSED, viewModel.uiState.value.activeRide.status)
+
+            val pausedNotification = shadowOf(notificationManager).getNotification(RideRecordingService.NOTIFICATION_ID)
+            assertNotNull(pausedNotification)
+            assertEquals(
+                "Paused: Amasa Back",
+                pausedNotification.extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()
+            )
+
+            // Resume via notification action intent
+            val resumeIntent = Intent(app, RideRecordingService::class.java).apply {
+                action = RideRecordingService.ACTION_RESUME
+            }
+            serviceController.get().onStartCommand(resumeIntent, 0, 2)
+            ShadowLooper.idleMainLooper()
+            assertEquals(RideRecordingStatus.RECORDING, viewModel.uiState.value.activeRide.status)
+
+            // Finish via notification action intent saves ride and clears notification
+            val finishIntent = Intent(app, RideRecordingService::class.java).apply {
+                action = RideRecordingService.ACTION_FINISH
+            }
+            serviceController.get().onStartCommand(finishIntent, 0, 3)
+            val savedRide = awaitSavedRide(viewModel, "Amasa Back Ride")
+            assertEquals("Amasa Back Ride", savedRide.title)
+            assertEquals(RideRecordingStatus.IDLE, viewModel.uiState.value.activeRide.status)
+            assertNull(shadowOf(notificationManager).getNotification(RideRecordingService.NOTIFICATION_ID))
+        } finally {
+            viewModel.discardRide()
+            RideRecordingService.stopNotification(app)
             store.clear()
             Thread { SingletrackDatabase.getInstance(app).clearAllTables() }.apply {
                 start()

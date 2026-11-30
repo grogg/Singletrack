@@ -18,6 +18,9 @@ import com.example.data.local.GpxTrackStorage
 import com.example.data.local.SingletrackDatabase
 import com.example.data.location.DeviceLocationResult
 import com.example.data.location.LocationProvider
+import com.example.data.location.RideNotificationAction
+import com.example.data.location.RideRecordingNotificationBus
+import com.example.data.location.RideRecordingService
 import com.example.data.location.RideTracker
 import com.example.data.repository.GeoUtils
 import com.example.data.repository.GpxNavigationEngine
@@ -108,6 +111,7 @@ class TrailViewModel(application: Application) : AndroidViewModel(application) {
     init {
         observeLocalData()
         observeBleSensors()
+        observeNotificationActions()
         refreshHealthConnectStatus()
         initializeStartupTrails()
         viewModelScope.launch {
@@ -597,6 +601,7 @@ class TrailViewModel(application: Application) : AndroidViewModel(application) {
             voiceCueAlertEngine.syncMilestoneBaseline(active.distanceMiles, unit)
         }
         _uiState.update { it.copy(measurementUnit = unit) }
+        syncRecordingNotification()
     }
 
     fun setLoadOfflineMapsByDefault(enabled: Boolean) {
@@ -1193,6 +1198,7 @@ class TrailViewModel(application: Application) : AndroidViewModel(application) {
         }
         launchRideLoops()
         syncGpxNavigationGpsLoop()
+        syncRecordingNotification()
     }
 
     fun pauseRide() {
@@ -1209,6 +1215,7 @@ class TrailViewModel(application: Application) : AndroidViewModel(application) {
             )
         }
         syncGpxNavigationGpsLoop()
+        syncRecordingNotification()
     }
 
     fun resumeRide() {
@@ -1220,6 +1227,7 @@ class TrailViewModel(application: Application) : AndroidViewModel(application) {
         }
         launchRideLoops()
         syncGpxNavigationGpsLoop()
+        syncRecordingNotification()
     }
 
     fun discardRide() {
@@ -1246,6 +1254,7 @@ class TrailViewModel(application: Application) : AndroidViewModel(application) {
             )
         }
         syncGpxNavigationGpsLoop()
+        RideRecordingService.stopNotification(getApplication())
     }
 
     fun finishAndSaveRide() {
@@ -1315,6 +1324,7 @@ class TrailViewModel(application: Application) : AndroidViewModel(application) {
             )
         }
         syncGpxNavigationGpsLoop()
+        RideRecordingService.stopNotification(getApplication())
 
         viewModelScope.launch {
             rideRepository.saveRide(ride)
@@ -1409,6 +1419,7 @@ class TrailViewModel(application: Application) : AndroidViewModel(application) {
                         state
                     }
                 }
+                syncRecordingNotification()
             }
         }
 
@@ -1507,6 +1518,7 @@ class TrailViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun processNewRideLocation(location: Location) {
+        if (_uiState.value.activeRide.status != RideRecordingStatus.RECORDING) return
         if (location.hasAccuracy() && location.accuracy > 50f) return
 
         val now = System.currentTimeMillis()
@@ -1519,6 +1531,56 @@ class TrailViewModel(application: Application) : AndroidViewModel(application) {
             null
         }
 
+        val newPoint = GeoPoint(location.latitude, location.longitude)
+        val prevPoint = activeRidePoints.lastOrNull() ?: _uiState.value.activeRide.points.lastOrNull()
+        val segmentMiles = if (prevPoint != null) {
+            GeoUtils.haversineMiles(prevPoint.lat, prevPoint.lon, newPoint.lat, newPoint.lon)
+        } else {
+            0.0
+        }
+        // Filter tiny stationary GPS jitter (< ~10 ft) after first point
+        val shouldAppendPoint = prevPoint == null || segmentMiles >= 0.002
+        val gpsDistanceIncrement = if (!usingWheelSensor && prevPoint != null && segmentMiles >= 0.002) {
+            segmentMiles
+        } else {
+            0.0
+        }
+
+        var elevGainIncrementFeet = 0.0
+        if (location.hasAltitude()) {
+            val prevAlt = lastAltitudeMeters
+            val alt = location.altitude
+            if (prevAlt != null) {
+                val deltaMeters = alt - prevAlt
+                if (deltaMeters > 1.5) {
+                    elevGainIncrementFeet = deltaMeters * 3.28084
+                    lastAltitudeMeters = alt
+                } else if (deltaMeters < -1.5) {
+                    lastAltitudeMeters = alt
+                }
+            } else {
+                lastAltitudeMeters = alt
+            }
+        }
+
+        val sampleSpeedMps = freshWheelSpeedMps ?: if (location.hasSpeed()) location.speed else null
+        val sample = RideSample(
+            lat = location.latitude,
+            lon = location.longitude,
+            altitudeMeters = if (location.hasAltitude()) location.altitude else null,
+            speedMps = sampleSpeedMps,
+            timestampMillis = now,
+            cadenceRpm = freshCadence,
+            heartRateBpm = freshHeartRate
+        )
+        activeRideSamples.add(sample)
+        val updatedPointsSnapshot: List<GeoPoint>? = if (shouldAppendPoint) {
+            activeRidePoints.add(newPoint)
+            activeRidePoints.toList()
+        } else {
+            null
+        }
+
         var gpxTransition: Pair<GpxNavigationState, GpxNavigationState>? = null
         var updatedRideSnapshot: ActiveRideMetrics? = null
 
@@ -1526,56 +1588,14 @@ class TrailViewModel(application: Application) : AndroidViewModel(application) {
             val current = state.activeRide
             if (current.status != RideRecordingStatus.RECORDING) return@update state
 
-            val newPoint = GeoPoint(location.latitude, location.longitude)
-            val prevPoint = activeRidePoints.lastOrNull() ?: current.points.lastOrNull()
-            val segmentMiles = if (prevPoint != null) {
-                GeoUtils.haversineMiles(prevPoint.lat, prevPoint.lon, newPoint.lat, newPoint.lon)
-            } else {
-                0.0
-            }
-
-            // Filter tiny stationary GPS jitter (< ~10 ft) after first point
-            val shouldAppendPoint = prevPoint == null || segmentMiles >= 0.002
-            val updatedDistance = if (!usingWheelSensor && prevPoint != null && segmentMiles >= 0.002) {
-                current.distanceMiles + segmentMiles
-            } else {
-                current.distanceMiles
-            }
-
-            var updatedElevGainFeet = current.elevationGainFeet
-            if (location.hasAltitude()) {
-                val prevAlt = lastAltitudeMeters
-                val alt = location.altitude
-                if (prevAlt != null) {
-                    val deltaMeters = alt - prevAlt
-                    if (deltaMeters > 1.5) {
-                        updatedElevGainFeet += deltaMeters * 3.28084
-                        lastAltitudeMeters = alt
-                    } else if (deltaMeters < -1.5) {
-                        lastAltitudeMeters = alt
-                    }
-                } else {
-                    lastAltitudeMeters = alt
-                }
-            }
+            val updatedDistance = current.distanceMiles + gpsDistanceIncrement
+            val updatedElevGainFeet = current.elevationGainFeet + elevGainIncrementFeet
 
             val speedMph = when {
                 usingWheelSensor -> state.bleSensorState.liveSpeedMph ?: current.currentSpeedMph
                 location.hasSpeed() -> (location.speed * 2.23694).coerceAtLeast(0.0)
                 else -> current.currentSpeedMph
             }
-
-            val sampleSpeedMps = freshWheelSpeedMps ?: if (location.hasSpeed()) location.speed else null
-
-            val sample = RideSample(
-                lat = location.latitude,
-                lon = location.longitude,
-                altitudeMeters = if (location.hasAltitude()) location.altitude else null,
-                speedMps = sampleSpeedMps,
-                timestampMillis = now,
-                cadenceRpm = freshCadence,
-                heartRateBpm = freshHeartRate
-            )
 
             val currentAltFeet = if (location.hasAltitude()) {
                 location.altitude * 3.28084
@@ -1599,21 +1619,13 @@ class TrailViewModel(application: Application) : AndroidViewModel(application) {
                 prevGpxNav
             }
 
-            activeRideSamples.add(sample)
-            val updatedPoints = if (shouldAppendPoint) {
-                activeRidePoints.add(newPoint)
-                activeRidePoints.toList()
-            } else {
-                current.points
-            }
-
             val updatedRide = current.copy(
                 distanceMiles = updatedDistance,
                 currentSpeedMph = speedMph,
                 maxSpeedMph = maxOf(current.maxSpeedMph, speedMph),
                 elevationGainFeet = updatedElevGainFeet,
                 currentAltitudeFeet = currentAltFeet,
-                points = updatedPoints
+                points = updatedPointsSnapshot ?: current.points
             )
             updatedRideSnapshot = updatedRide
 
@@ -1658,6 +1670,36 @@ class TrailViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun refreshRecordingNotification() {
+        syncRecordingNotification()
+    }
+
+    private fun observeNotificationActions() {
+        viewModelScope.launch {
+            RideRecordingNotificationBus.actions.collect { action ->
+                when (action) {
+                    RideNotificationAction.PAUSE -> pauseRide()
+                    RideNotificationAction.RESUME -> resumeRide()
+                    RideNotificationAction.FINISH -> finishAndSaveRide()
+                }
+            }
+        }
+    }
+
+    private fun syncRecordingNotification() {
+        val state = _uiState.value
+        val activeRide = state.activeRide
+        if (activeRide.status == RideRecordingStatus.IDLE) {
+            RideRecordingService.stopNotification(getApplication())
+        } else {
+            RideRecordingService.syncNotification(
+                context = getApplication(),
+                activeRide = activeRide,
+                measurementUnit = state.measurementUnit
+            )
+        }
+    }
+
     override fun onCleared() {
         super.onCleared()
         rideTimerJob?.cancel()
@@ -1666,6 +1708,7 @@ class TrailViewModel(application: Application) : AndroidViewModel(application) {
         gpxNavGpsJob?.cancel()
         trailScanJob?.cancel()
         detailLoadJob?.cancel()
+        RideRecordingService.stopNotification(getApplication())
         voiceCueSpeaker.release()
         bleSensorManager.release()
     }
