@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="car_primary">#1D4635</color>
+    <color name="car_primary_dark">#133125</color>
+    <color name="car_secondary">#D85D2E</color>
+    <color name="car_secondary_dark">#B3461D</color>
+</resources>

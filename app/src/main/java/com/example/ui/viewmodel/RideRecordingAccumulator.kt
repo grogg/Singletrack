@@ -1,0 +1,258 @@
+package com.example.ui.viewmodel
+
+import com.example.data.bluetooth.CscSensorReading
+import com.example.data.bluetooth.HrSensorReading
+import com.example.data.repository.GeoUtils
+import com.example.domain.model.ActiveRideMetrics
+import com.example.domain.model.GeoPoint
+import com.example.domain.model.RecordedRide
+import com.example.domain.model.RideSample
+import java.util.UUID
+
+internal data class LocationTelemetryDelta(
+    val gpsDistanceMiles: Double,
+    val elevationGainFeet: Double,
+    val pointsSnapshot: List<GeoPoint>?,
+    val gpsSpeedMps: Float?,
+    val altitudeMeters: Double?
+)
+
+internal class RideRecordingAccumulator {
+    private val activeRidePoints = ArrayList<GeoPoint>()
+    private val activeRideSamples = ArrayList<RideSample>()
+    private var lastAltitudeMeters: Double? = null
+    private var rideCadenceSum: Long = 0L
+    private var rideCadenceCount: Int = 0
+    private var usedBleSensorInRide: Boolean = false
+    private var rideHrSum: Long = 0L
+    private var rideHrCount: Int = 0
+    private var usedHrSensorInRide: Boolean = false
+
+    fun reset() {
+        activeRidePoints.clear()
+        activeRideSamples.clear()
+        lastAltitudeMeters = null
+        rideCadenceSum = 0L
+        rideCadenceCount = 0
+        usedBleSensorInRide = false
+        rideHrSum = 0L
+        rideHrCount = 0
+        usedHrSensorInRide = false
+    }
+
+    fun lastPointOrNull(fallback: GeoPoint?): GeoPoint? =
+        activeRidePoints.lastOrNull() ?: fallback
+
+    fun applyCscReading(
+        current: ActiveRideMetrics,
+        reading: CscSensorReading
+    ): ActiveRideMetrics {
+        usedBleSensorInRide = true
+
+        val updatedAvgCadence: Int? =
+            if (reading.crankDataPresent && reading.cadenceRpm != null && reading.cadenceRpm > 0) {
+                rideCadenceSum += reading.cadenceRpm
+                rideCadenceCount += 1
+                (rideCadenceSum / rideCadenceCount).toInt()
+            } else {
+                null
+            }
+
+        var nextDistance = current.distanceMiles
+        var nextSpeedMph = current.currentSpeedMph
+        var nextMaxSpeedMph = current.maxSpeedMph
+
+        if (reading.wheelDataPresent && reading.speedMps != null) {
+            nextDistance += reading.incrementalDistanceMeters / METERS_PER_MILE
+            nextSpeedMph = reading.speedMps * MPS_TO_MPH
+            if (nextSpeedMph > nextMaxSpeedMph) {
+                nextMaxSpeedMph = nextSpeedMph
+            }
+        }
+
+        var nextCadence = current.currentCadenceRpm
+        var nextAvgCadence = current.avgCadenceRpm
+        var nextMaxCadence = current.maxCadenceRpm
+
+        if (reading.crankDataPresent && reading.cadenceRpm != null) {
+            nextCadence = reading.cadenceRpm
+            if (reading.cadenceRpm > 0) {
+                nextAvgCadence = updatedAvgCadence ?: nextAvgCadence
+                nextMaxCadence = maxOf(current.maxCadenceRpm ?: 0, reading.cadenceRpm)
+            }
+        }
+
+        return current.copy(
+            distanceMiles = nextDistance,
+            currentSpeedMph = nextSpeedMph,
+            maxSpeedMph = nextMaxSpeedMph,
+            currentCadenceRpm = nextCadence,
+            avgCadenceRpm = nextAvgCadence,
+            maxCadenceRpm = nextMaxCadence,
+            sensorSourceLabel = reading.sensorName
+        )
+    }
+
+    fun applyHrReading(
+        current: ActiveRideMetrics,
+        reading: HrSensorReading
+    ): ActiveRideMetrics {
+        usedHrSensorInRide = true
+        rideHrSum += reading.heartRateBpm
+        rideHrCount += 1
+        val nextAvgHr = (rideHrSum / rideHrCount).toInt()
+        val nextMaxHr = maxOf(current.maxHeartRateBpm ?: 0, reading.heartRateBpm)
+
+        return current.copy(
+            currentHeartRateBpm = reading.heartRateBpm,
+            avgHeartRateBpm = nextAvgHr,
+            maxHeartRateBpm = nextMaxHr,
+            hrSensorSourceLabel = reading.sensorName
+        )
+    }
+
+    fun recordLocationSample(
+        fallbackLastPoint: GeoPoint?,
+        latitude: Double,
+        longitude: Double,
+        altitudeMeters: Double?,
+        gpsSpeedMps: Float?,
+        freshWheelSpeedMps: Float?,
+        freshCadence: Int?,
+        freshHeartRate: Int?,
+        usingWheelSensor: Boolean,
+        nowMillis: Long
+    ): LocationTelemetryDelta {
+        val newPoint = GeoPoint(latitude, longitude)
+        val prevPoint = lastPointOrNull(fallbackLastPoint)
+        val segmentMiles = if (prevPoint != null) {
+            GeoUtils.haversineMiles(prevPoint.lat, prevPoint.lon, newPoint.lat, newPoint.lon)
+        } else {
+            0.0
+        }
+
+        // Filter tiny stationary GPS jitter (< ~10 ft) after the first point
+        val shouldAppendPoint = prevPoint == null || segmentMiles >= GPS_JITTER_THRESHOLD_MILES
+        val gpsDistanceIncrement = if (!usingWheelSensor && prevPoint != null && segmentMiles >= GPS_JITTER_THRESHOLD_MILES) {
+            segmentMiles
+        } else {
+            0.0
+        }
+
+        var elevGainIncrementFeet = 0.0
+        if (altitudeMeters != null) {
+            val prevAlt = lastAltitudeMeters
+            if (prevAlt != null) {
+                val deltaMeters = altitudeMeters - prevAlt
+                if (deltaMeters > ALTITUDE_HYSTERESIS_METERS) {
+                    elevGainIncrementFeet = deltaMeters * METERS_TO_FEET
+                    lastAltitudeMeters = altitudeMeters
+                } else if (deltaMeters < -ALTITUDE_HYSTERESIS_METERS) {
+                    lastAltitudeMeters = altitudeMeters
+                }
+            } else {
+                lastAltitudeMeters = altitudeMeters
+            }
+        }
+
+        val sample = RideSample(
+            lat = latitude,
+            lon = longitude,
+            altitudeMeters = altitudeMeters,
+            speedMps = freshWheelSpeedMps ?: gpsSpeedMps,
+            timestampMillis = nowMillis,
+            cadenceRpm = freshCadence,
+            heartRateBpm = freshHeartRate
+        )
+        activeRideSamples.add(sample)
+
+        val updatedPointsSnapshot = if (shouldAppendPoint) {
+            activeRidePoints.add(newPoint)
+            activeRidePoints.toList()
+        } else {
+            null
+        }
+
+        return LocationTelemetryDelta(
+            gpsDistanceMiles = gpsDistanceIncrement,
+            elevationGainFeet = elevGainIncrementFeet,
+            pointsSnapshot = updatedPointsSnapshot,
+            gpsSpeedMps = gpsSpeedMps,
+            altitudeMeters = altitudeMeters
+        )
+    }
+
+    fun applyLocationDelta(
+        current: ActiveRideMetrics,
+        delta: LocationTelemetryDelta,
+        usingWheelSensor: Boolean,
+        bleLiveSpeedMph: Double?
+    ): ActiveRideMetrics {
+        val speedMph = when {
+            usingWheelSensor -> bleLiveSpeedMph ?: current.currentSpeedMph
+            delta.gpsSpeedMps != null -> (delta.gpsSpeedMps * MPS_TO_MPH).coerceAtLeast(0.0)
+            else -> current.currentSpeedMph
+        }
+        val currentAltFeet = delta.altitudeMeters?.let { it * METERS_TO_FEET } ?: current.currentAltitudeFeet
+
+        return current.copy(
+            distanceMiles = current.distanceMiles + delta.gpsDistanceMiles,
+            currentSpeedMph = speedMph,
+            maxSpeedMph = maxOf(current.maxSpeedMph, speedMph),
+            elevationGainFeet = current.elevationGainFeet + delta.elevationGainFeet,
+            currentAltitudeFeet = currentAltFeet,
+            points = delta.pointsSnapshot ?: current.points
+        )
+    }
+
+    fun finishAndBuildRecordedRide(
+        current: ActiveRideMetrics,
+        endTimeMillis: Long = System.currentTimeMillis()
+    ): RecordedRide {
+        val capturedPoints = if (activeRidePoints.isNotEmpty()) activeRidePoints.toList() else current.points
+        val capturedSamples = if (activeRideSamples.isNotEmpty()) activeRideSamples.toList() else current.samples
+        val recordedWithBleSensor = usedBleSensorInRide
+        val recordedWithHrSensor = usedHrSensorInRide
+        reset()
+
+        val durationSec = current.elapsedSeconds.coerceAtLeast(1L)
+        val avgSpeedMph = current.distanceMiles / (durationSec / 3600.0)
+        val title = if (!current.targetTrailName.isNullOrBlank()) {
+            "${current.targetTrailName} Ride"
+        } else {
+            "Mountain Bike Ride"
+        }
+
+        return RecordedRide(
+            id = UUID.randomUUID().toString(),
+            title = title,
+            trailName = current.targetTrailName,
+            startTimeMillis = current.startTimeMillis.takeIf { it > 0L } ?: (endTimeMillis - durationSec * 1000L),
+            endTimeMillis = endTimeMillis,
+            durationSeconds = durationSec,
+            distanceMiles = current.distanceMiles,
+            avgSpeedMph = avgSpeedMph,
+            maxSpeedMph = current.maxSpeedMph.coerceAtLeast(avgSpeedMph),
+            elevationGainFeet = current.elevationGainFeet,
+            routePoints = capturedPoints,
+            samples = capturedSamples,
+            syncedToHealthConnect = false,
+            healthConnectSessionId = null,
+            avgCadenceRpm = current.avgCadenceRpm,
+            maxCadenceRpm = current.maxCadenceRpm,
+            sensorName = if (recordedWithBleSensor) current.sensorSourceLabel else null,
+            avgHeartRateBpm = current.avgHeartRateBpm,
+            maxHeartRateBpm = current.maxHeartRateBpm,
+            hrSensorName = if (recordedWithHrSensor) current.hrSensorSourceLabel else null
+        )
+    }
+
+    companion object {
+        const val GPS_MAX_ACCURACY_METERS = 50f
+        const val GPS_JITTER_THRESHOLD_MILES = 0.002
+        const val ALTITUDE_HYSTERESIS_METERS = 1.5
+        const val METERS_PER_MILE = 1609.344
+        const val MPS_TO_MPH = 2.23694
+        const val METERS_TO_FEET = 3.28084
+    }
+}

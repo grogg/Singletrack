@@ -85,7 +85,7 @@ import com.example.ui.components.DifficultyBadge
 import com.example.ui.components.FormatUtils
 import com.example.ui.components.TrailRadarMap
 import com.example.ui.theme.PineDeep
-import com.example.ui.viewmodel.MainUiState
+import com.example.ui.viewmodel.ExploreUiState
 
 private val HeroOverlayBrush = Brush.verticalGradient(
     colors = listOf(
@@ -97,7 +97,7 @@ private val HeroOverlayBrush = Brush.verticalGradient(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ExploreScreen(
-    state: MainUiState,
+    state: ExploreUiState,
     onRequestLocationPermission: () -> Unit,
     onOpenLocationPicker: () -> Unit,
     onOpenSettings: () -> Unit,

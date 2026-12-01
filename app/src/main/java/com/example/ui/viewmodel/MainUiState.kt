@@ -72,3 +72,49 @@ data class MainUiState(
     val syncingRideId: String? = null,
     val snackbarMessage: String? = null
 )
+
+@Immutable
+data class ExploreUiState(
+    val measurementUnit: MeasurementUnit = MeasurementUnit.IMPERIAL,
+    val hasLocationPermission: Boolean = false,
+    val isLocating: Boolean = false,
+    val locationUnavailableReason: String? = null,
+    val activeLocation: LocationPlace? = null,
+    val trails: List<Trail> = emptyList(),
+    val filteredTrails: List<Trail> = emptyList(),
+    val selectedDifficulty: TrailDifficulty? = null,
+    val sortOrder: TrailSortOrder = TrailSortOrder.CLOSEST,
+    val searchQuery: String = "",
+    val viewMode: TrailViewMode = TrailViewMode.LIST,
+    val isLoadingTrails: Boolean = false,
+    val trailErrorMessage: String? = null,
+    val isFromOfflineCache: Boolean = false,
+    val activeOfflineRegionName: String? = null,
+    val usedSingletrackFallback: Boolean = false,
+    val selectedTrail: Trail? = null,
+    val isDownloadingRegion: Boolean = false,
+    val isCurrentAreaSavedOffline: Boolean = false
+)
+
+internal fun MainUiState.toExploreUiState(): ExploreUiState = ExploreUiState(
+    measurementUnit = measurementUnit,
+    hasLocationPermission = hasLocationPermission,
+    isLocating = isLocating,
+    locationUnavailableReason = locationUnavailableReason,
+    activeLocation = activeLocation,
+    trails = trails,
+    filteredTrails = filteredTrails,
+    selectedDifficulty = selectedDifficulty,
+    sortOrder = sortOrder,
+    searchQuery = searchQuery,
+    viewMode = viewMode,
+    isLoadingTrails = isLoadingTrails,
+    trailErrorMessage = trailErrorMessage,
+    isFromOfflineCache = isFromOfflineCache,
+    activeOfflineRegionName = activeOfflineRegionName,
+    usedSingletrackFallback = usedSingletrackFallback,
+    selectedTrail = selectedTrail,
+    isDownloadingRegion = isDownloadingRegion,
+    isCurrentAreaSavedOffline = isCurrentAreaSavedOffline
+)
+

@@ -10,7 +10,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
@@ -59,7 +58,6 @@ fun rememberTopoTileOverlayState(
     rotationDegrees: Float = 0f,
     enabled: Boolean = true
 ): TopoTileOverlayState {
-    val coroutineScope = rememberCoroutineScope()
     var tileTick by remember { mutableIntStateOf(0) }
     val tileZoom = zoom.roundToInt().coerceIn(8, 17)
 
@@ -89,10 +87,10 @@ fun rememberTopoTileOverlayState(
         }
     }
 
-    LaunchedEffect(visibleTiles) {
+    LaunchedEffect(visibleTiles, tileLoader) {
         visibleTiles.forEach { spec ->
             if (tileLoader.shouldFetch(spec.z, spec.x, spec.y)) {
-                coroutineScope.launch {
+                launch {
                     val loaded = tileLoader.loadTile(spec.z, spec.x, spec.y)
                     if (loaded != null) {
                         tileTick++

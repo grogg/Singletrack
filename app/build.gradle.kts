@@ -87,6 +87,8 @@ dependencies {
   implementation(libs.androidx.compose.ui)
   implementation(libs.androidx.compose.ui.graphics)
   // implementation(libs.androidx.compose.ui.tooling.preview) // Unused
+  implementation(libs.androidx.car.app)
+  implementation(libs.androidx.car.app.projected)
   implementation(libs.androidx.core.ktx)
   implementation(libs.androidx.health.connect)
   implementation(libs.androidx.lifecycle.runtime.compose)
@@ -104,6 +106,7 @@ dependencies {
   implementation(libs.okhttp)
   implementation(libs.play.services.location)
   implementation(libs.retrofit)
+  testImplementation(libs.androidx.car.app.testing)
   testImplementation(libs.androidx.compose.ui.test.junit4)
   testImplementation(libs.androidx.core)
   testImplementation(libs.androidx.junit)
