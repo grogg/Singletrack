@@ -9,6 +9,7 @@ import androidx.car.app.model.PaneTemplate
 import androidx.car.app.model.Row
 import androidx.car.app.model.Template
 import com.example.R
+import com.example.car.CarTemplateHelpers.setCompatHeader
 import com.example.domain.model.MeasurementUnit
 import com.example.domain.model.Trail
 import com.example.ui.components.FormatUtils
@@ -20,37 +21,43 @@ class CarTrailDetailScreen(
 ) : Screen(carContext) {
 
     override fun onGetTemplate(): Template {
+        val trailTitle = trail.name.trim().ifBlank { "MTB Trail" }
         val difficultyText = buildString {
             append("${trail.difficulty.label} (${trail.difficulty.shortLabel})")
-            trail.rawDifficultyTag?.takeIf { it.isNotBlank() }?.let { tag ->
+            trail.rawDifficultyTag?.trim()?.takeIf { it.isNotBlank() }?.let { tag ->
                 append(" • $tag")
             }
         }
+        val safeDistanceMiles = trail.distanceFromUserMiles.takeIf { it.isFinite() && it >= 0.0 } ?: 0.0
+        val safeLengthMiles = trail.lengthMiles?.takeIf { it.isFinite() && it > 0.0 }
         val distanceText = buildString {
-            append(FormatUtils.formatDistance(trail.distanceFromUserMiles, measurementUnit))
-            append(" ${trail.bearingCardinal}")
-            trail.lengthMiles?.let { length ->
+            append(FormatUtils.formatDistance(safeDistanceMiles, measurementUnit))
+            val cardinal = trail.bearingCardinal.trim()
+            if (cardinal.isNotBlank()) {
+                append(" $cardinal")
+            }
+            safeLengthMiles?.let { length ->
                 append(" • Trail ${FormatUtils.formatDistance(length, measurementUnit)}")
             }
         }
         val terrainText = buildString {
-            append(trail.surface.ifBlank { "Natural singletrack" })
+            append(trail.surface.trim().ifBlank { "Natural singletrack" })
             trail.elevationGainFeet?.takeIf { it > 0 }?.let { gain ->
                 append(" • ${FormatUtils.formatElevation(gain, measurementUnit, prefix = "+")} climb")
             }
-            trail.oneway?.takeIf { it.isNotBlank() && !it.equals("no", ignoreCase = true) }?.let { oneway ->
+            trail.oneway?.trim()?.takeIf { it.isNotBlank() && !it.equals("no", ignoreCase = true) }?.let { oneway ->
                 append(" • Oneway: $oneway")
             }
         }
         val areaText = listOfNotNull(
-            trail.networkName?.takeIf { it.isNotBlank() },
-            trail.operatorName?.takeIf { it.isNotBlank() },
+            trail.networkName?.trim()?.takeIf { it.isNotBlank() },
+            trail.operatorName?.trim()?.takeIf { it.isNotBlank() },
             if (trail.isOfflineCached) "Saved offline" else null
         ).joinToString(" • ").ifBlank {
             if (trail.isDesignatedMtb) "Designated MTB trailhead" else "Trailhead coordinates"
         }
 
-        val pane = Pane.Builder()
+        val paneBuilder = Pane.Builder()
             .addRow(
                 Row.Builder()
                     .setTitle("Difficulty")
@@ -75,7 +82,9 @@ class CarTrailDetailScreen(
                     .addText(areaText)
                     .build()
             )
-            .addAction(
+
+        if (CarTemplateHelpers.isValidCoordinate(trail.centerLat, trail.centerLon)) {
+            paneBuilder.addAction(
                 Action.Builder()
                     .setTitle(carContext.getString(R.string.car_action_drive_to_trailhead))
                     .setBackgroundColor(CarColor.PRIMARY)
@@ -85,16 +94,15 @@ class CarTrailDetailScreen(
                             carContext = carContext,
                             lat = trail.centerLat,
                             lon = trail.centerLon,
-                            label = trail.name
+                            label = trailTitle
                         )
                     }
                     .build()
             )
-            .build()
+        }
 
-        return PaneTemplate.Builder(pane)
-            .setTitle(trail.name)
-            .setHeaderAction(Action.BACK)
+        return PaneTemplate.Builder(paneBuilder.build())
+            .setCompatHeader(carContext, trailTitle, Action.BACK)
             .build()
     }
 }

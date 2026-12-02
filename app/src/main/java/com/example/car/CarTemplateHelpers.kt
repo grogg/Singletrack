@@ -5,13 +5,20 @@ import android.text.SpannableString
 import android.text.Spanned
 import androidx.car.app.CarContext
 import androidx.car.app.CarToast
+import androidx.car.app.Screen
+import androidx.car.app.ScreenManager
 import androidx.car.app.constraints.ConstraintManager
+import androidx.car.app.model.Action
 import androidx.car.app.model.CarColor
 import androidx.car.app.model.CarLocation
 import androidx.car.app.model.Distance
 import androidx.car.app.model.DistanceSpan
+import androidx.car.app.model.Header
 import androidx.car.app.model.ItemList
+import androidx.car.app.model.ListTemplate
+import androidx.car.app.model.MessageTemplate
 import androidx.car.app.model.Metadata
+import androidx.car.app.model.PaneTemplate
 import androidx.car.app.model.Place
 import androidx.car.app.model.PlaceMarker
 import androidx.car.app.model.Row
@@ -24,13 +31,84 @@ import com.example.ui.components.FormatUtils
 
 internal object CarTemplateHelpers {
 
+    private fun supportsHeaderApi(carContext: CarContext): Boolean =
+        runCatching { carContext.carAppApiLevel >= 5 }.getOrDefault(true)
+
+    fun buildCompatHeader(title: CharSequence, startHeaderAction: Action): Header =
+        Header.Builder()
+            .setTitle(title)
+            .setStartHeaderAction(startHeaderAction)
+            .build()
+
+    fun MessageTemplate.Builder.setCompatHeader(
+        carContext: CarContext,
+        title: CharSequence,
+        startHeaderAction: Action
+    ): MessageTemplate.Builder = apply {
+        if (supportsHeaderApi(carContext)) {
+            setHeader(buildCompatHeader(title, startHeaderAction))
+        } else {
+            @Suppress("DEPRECATION")
+            setTitle(title)
+            @Suppress("DEPRECATION")
+            setHeaderAction(startHeaderAction)
+        }
+    }
+
+    fun ListTemplate.Builder.setCompatHeader(
+        carContext: CarContext,
+        title: CharSequence,
+        startHeaderAction: Action
+    ): ListTemplate.Builder = apply {
+        if (supportsHeaderApi(carContext)) {
+            setHeader(buildCompatHeader(title, startHeaderAction))
+        } else {
+            @Suppress("DEPRECATION")
+            setTitle(title)
+            @Suppress("DEPRECATION")
+            setHeaderAction(startHeaderAction)
+        }
+    }
+
+    fun PaneTemplate.Builder.setCompatHeader(
+        carContext: CarContext,
+        title: CharSequence,
+        startHeaderAction: Action
+    ): PaneTemplate.Builder = apply {
+        if (supportsHeaderApi(carContext)) {
+            setHeader(buildCompatHeader(title, startHeaderAction))
+        } else {
+            @Suppress("DEPRECATION")
+            setTitle(title)
+            @Suppress("DEPRECATION")
+            setHeaderAction(startHeaderAction)
+        }
+    }
+
     private const val DEFAULT_LIST_LIMIT = 6
+    private const val MAX_SAFE_LIST_LIMIT = 20
+
+    fun isValidCoordinate(lat: Double, lon: Double): Boolean {
+        return lat.isFinite() &&
+            lon.isFinite() &&
+            lat in -90.0..90.0 &&
+            lon in -180.0..180.0
+    }
+
+    fun safePush(screenManager: ScreenManager, nextScreen: Screen) {
+        runCatching {
+            val top = screenManager.top
+            if (top::class != nextScreen::class) {
+                screenManager.push(nextScreen)
+            }
+        }
+    }
 
     fun resolveContentLimit(carContext: CarContext, contentLimitType: Int): Int {
         return runCatching {
             carContext.getCarService(ConstraintManager::class.java)
                 .getContentLimit(contentLimitType)
-        }.getOrDefault(DEFAULT_LIST_LIMIT).coerceAtLeast(1)
+        }.getOrDefault(DEFAULT_LIST_LIMIT).coerceIn(1, MAX_SAFE_LIST_LIMIT)
     }
 
     fun buildTrailPlaceItemList(
@@ -41,16 +119,18 @@ internal object CarTemplateHelpers {
         onTrailSelected: (Trail) -> Unit
     ): ItemList {
         val builder = ItemList.Builder()
-        if (trails.isEmpty()) {
-            builder.setNoItemsMessage(emptyMessage)
+        val validTrails = trails.filter { isValidCoordinate(it.centerLat, it.centerLon) }
+        if (validTrails.isEmpty()) {
+            builder.setNoItemsMessage(emptyMessage.ifBlank { "No trails found." })
             return builder.build()
         }
 
         val maxItems = resolveContentLimit(carContext, ConstraintManager.CONTENT_LIMIT_TYPE_PLACE_LIST)
-        trails.take(maxItems).forEachIndexed { index, trail ->
+        validTrails.take(maxItems).forEachIndexed { index, trail ->
+            val trailTitle = trail.name.trim().ifBlank { "MTB Trail" }
             val distanceLine = buildDistanceSummaryLine(trail, unit)
             val marker = PlaceMarker.Builder()
-                .setLabel((index + 1).toString())
+                .setLabel((index + 1).toString().take(3))
                 .setColor(difficultyCarColor(trail.difficulty))
                 .build()
             val place = Place.Builder(CarLocation.create(trail.centerLat, trail.centerLon))
@@ -61,7 +141,7 @@ internal object CarTemplateHelpers {
                 .build()
 
             val rowBuilder = Row.Builder()
-                .setTitle(trail.name)
+                .setTitle(trailTitle)
                 .addText(distanceLine)
                 .setMetadata(metadata)
                 .setOnClickListener { onTrailSelected(trail) }
@@ -77,14 +157,17 @@ internal object CarTemplateHelpers {
     }
 
     fun buildDistanceSummaryLine(trail: Trail, unit: MeasurementUnit): SpannableString {
-        val lengthPart = trail.lengthMiles?.let { length ->
+        val safeLengthMiles = trail.lengthMiles?.takeIf { it.isFinite() && it > 0.0 }
+        val lengthPart = safeLengthMiles?.let { length ->
             " • ${FormatUtils.formatDistance(length, unit, decimals = 1)}"
         }.orEmpty()
         val suffix = " • ${trail.difficulty.label}$lengthPart"
         val text = SpannableString("d$suffix")
 
-        val distanceValue = FormatUtils.distanceValue(trail.distanceFromUserMiles, unit)
-            .coerceAtLeast(0.0)
+        val safeMiles = trail.distanceFromUserMiles.takeIf { it.isFinite() && it >= 0.0 } ?: 0.0
+        val distanceValue = FormatUtils.distanceValue(safeMiles, unit)
+            .takeIf { it.isFinite() && it >= 0.0 }
+            ?: 0.0
         val distanceUnit = when (unit) {
             MeasurementUnit.IMPERIAL -> {
                 if (distanceValue < 10.0) Distance.UNIT_MILES_P1 else Distance.UNIT_MILES
@@ -104,8 +187,9 @@ internal object CarTemplateHelpers {
 
     private fun buildSecondaryDetailLine(trail: Trail, unit: MeasurementUnit): String {
         val parts = buildList {
-            if (trail.surface.isNotBlank()) {
-                add(trail.surface)
+            val surface = trail.surface.trim()
+            if (surface.isNotBlank()) {
+                add(surface)
             }
             trail.elevationGainFeet?.takeIf { it > 0 }?.let { gain ->
                 add(FormatUtils.formatElevation(gain, unit, prefix = "+"))
@@ -133,7 +217,16 @@ internal object CarTemplateHelpers {
         lon: Double,
         label: String
     ) {
-        val geoUri = "geo:$lat,$lon?q=$lat,$lon(${android.net.Uri.encode(label)})".toUri()
+        if (!isValidCoordinate(lat, lon)) {
+            CarToast.makeText(
+                carContext,
+                carContext.getString(R.string.car_navigation_unavailable_toast),
+                CarToast.LENGTH_LONG
+            ).show()
+            return
+        }
+        val safeLabel = label.trim().ifBlank { "MTB Trailhead" }
+        val geoUri = "geo:$lat,$lon?q=$lat,$lon(${android.net.Uri.encode(safeLabel)})".toUri()
         val navIntent = Intent(CarContext.ACTION_NAVIGATE, geoUri)
         val launched = runCatching {
             carContext.startCarApp(navIntent)

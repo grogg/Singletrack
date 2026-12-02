@@ -153,7 +153,10 @@ fun LocationPickerSheet(
                         .fillMaxWidth()
                         .heightIn(max = 220.dp)
                 ) {
-                    items(results) { place ->
+                    items(
+                        items = results,
+                        key = { place -> "${place.name}_${place.lat}_${place.lon}" }
+                    ) { place ->
                         ListItem(
                             headlineContent = { Text(place.name) },
                             supportingContent = {

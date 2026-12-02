@@ -1,8 +1,12 @@
 package com.example
 
+import android.Manifest
+import android.app.Application
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.location.Location
+import android.location.LocationManager
 import android.os.Build
 import androidx.car.app.CarContext
 import androidx.car.app.OnDoneCallback
@@ -12,20 +16,32 @@ import androidx.car.app.model.MessageTemplate
 import androidx.car.app.model.PaneTemplate
 import androidx.car.app.model.PlaceListMapTemplate
 import androidx.car.app.model.Row
+import androidx.car.app.model.Template
+import androidx.car.app.model.TemplateWrapper
 import androidx.car.app.serialization.Bundleable
+import androidx.car.app.serialization.Bundler
 import androidx.car.app.testing.ScreenController
 import androidx.car.app.testing.SessionController
 import androidx.car.app.testing.TestCarContext
 import androidx.lifecycle.Lifecycle
 import androidx.test.core.app.ApplicationProvider
 import com.example.car.CarNearbyTrailsScreen
+import com.example.car.CarOfflineRegionTrailsScreen
 import com.example.car.CarOfflineRegionsScreen
 import com.example.car.CarRecentRidesScreen
+import com.example.car.CarRideDetailScreen
 import com.example.car.CarTrailDataSource
 import com.example.car.CarTrailDetailScreen
 import com.example.car.CarTrailFeed
+import com.example.car.DefaultCarTrailDataSource
 import com.example.car.SingletrackCarAppService
 import com.example.car.SingletrackCarSession
+import com.example.data.local.AppPreferences
+import com.example.data.local.CachedTrailEntity
+import com.example.data.local.OfflineRegionEntity
+import com.example.data.local.SingletrackDatabase
+import com.example.data.location.DeviceLocationResult
+import com.example.data.location.LocationProvider
 import com.example.data.location.RideNotificationSnapshot
 import com.example.domain.model.GeoPoint
 import com.example.domain.model.MeasurementUnit
@@ -34,6 +50,8 @@ import com.example.domain.model.RecordedRide
 import com.example.domain.model.RideRecordingStatus
 import com.example.domain.model.Trail
 import com.example.domain.model.TrailDifficulty
+import kotlinx.coroutines.runBlocking
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -48,6 +66,20 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36])
 class SingletrackCarAppRobolectricTest {
+
+    @After
+    fun tearDown() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        AppPreferences(context).loadOfflineMapsByDefault = false
+        AppPreferences(context).defaultOfflineRegionId = null
+        runBlocking {
+            val dao = SingletrackDatabase.getInstance(context).offlineTrailDao()
+            dao.getAllRegionsOnce().forEach { region ->
+                dao.deleteTrailsForRegion(region.id)
+                dao.deleteRegionById(region.id)
+            }
+        }
+    }
 
     @Test
     fun `manifest declares Android Auto CarAppService, POI category, MAP_TEMPLATES, and metadata`() {
@@ -125,7 +157,8 @@ class SingletrackCarAppRobolectricTest {
                 trails = listOf(sampleTrail("way/1", "Amasa Back", TrailDifficulty.ADVANCED)),
                 isFromOfflineCache = false,
                 hasLiveLocation = true
-            )
+            ),
+            locationPermissionGranted = true
         )
         val session = SingletrackCarSession { fakeDataSource }
         val sessionController = SessionController(session, testCarContext, Intent())
@@ -144,18 +177,23 @@ class SingletrackCarAppRobolectricTest {
         val mapTemplate = template as PlaceListMapTemplate
         assertEquals("Moab, UT", mapTemplate.title?.toString())
         assertFalse(mapTemplate.isLoading)
+        assertTrue(mapTemplate.isCurrentLocationEnabled)
         assertEquals(1, mapTemplate.itemList?.items?.size)
         val row = mapTemplate.itemList?.items?.first() as Row
         assertEquals("Amasa Back", row.title?.toString())
+        assertBundlerRoundTrip(mapTemplate)
     }
 
     @Test
-    fun `missing location permission shows MessageTemplate when no offline trails exist`() {
+    fun `missing location permission shows Allow Location and Offline actions when no offline trails exist`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val testCarContext = TestCarContext.createCarContext(context)
         val screen = CarNearbyTrailsScreen(
             testCarContext,
-            FakeCarTrailDataSource(nearbyFeed = CarTrailFeed.PermissionMissing)
+            FakeCarTrailDataSource(
+                nearbyFeed = CarTrailFeed.PermissionMissing,
+                locationPermissionGranted = false
+            )
         )
         val controller = ScreenController(screen)
         controller.moveToState(Lifecycle.State.RESUMED)
@@ -164,8 +202,9 @@ class SingletrackCarAppRobolectricTest {
         val template = screen.onGetTemplate()
         assertTrue(template is MessageTemplate)
         val msg = template as MessageTemplate
-        assertTrue(msg.actions.any { it.title?.toString() == context.getString(R.string.car_action_refresh) })
+        assertTrue(msg.actions.any { it.title?.toString() == context.getString(R.string.car_action_grant_location) })
         assertTrue(msg.actions.any { it.title?.toString() == context.getString(R.string.car_action_offline) })
+        assertBundlerRoundTrip(msg)
     }
 
     @Test
@@ -179,6 +218,8 @@ class SingletrackCarAppRobolectricTest {
         assertTrue(template is PaneTemplate)
         val paneTemplate = template as PaneTemplate
         assertEquals("Captain Ahab", paneTemplate.header?.title?.toString())
+        assertBundlerRoundTrip(paneTemplate)
+
         val navAction = paneTemplate.pane.actions.firstOrNull {
             it.title?.toString() == context.getString(R.string.car_action_drive_to_trailhead)
         }
@@ -198,39 +239,37 @@ class SingletrackCarAppRobolectricTest {
     }
 
     @Test
-    fun `offline regions and recent rides screens list saved items`() {
+    fun `offline regions and recent rides screens list saved items and serialize cleanly`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val testCarContext = TestCarContext.createCarContext(context)
+        val region = OfflineRegion(
+            id = "region_moab",
+            name = "Moab Slickrock",
+            centerLat = 38.5733,
+            centerLon = -109.5498,
+            radiusMiles = 20.0,
+            trailCount = 48,
+            downloadedAtMillis = 1700000000000L,
+            approxSizeBytes = 256_000L,
+            hasFullGeometry = true
+        )
+        val ride = RecordedRide(
+            id = "ride-1",
+            title = "Morning Slickrock Loop",
+            trailName = "Slickrock",
+            startTimeMillis = 1700000000000L,
+            endTimeMillis = 1700001800000L,
+            durationSeconds = 1800L,
+            distanceMiles = 6.4,
+            avgSpeedMph = 12.8,
+            maxSpeedMph = 22.4,
+            elevationGainFeet = 810.0,
+            routePoints = listOf(GeoPoint(38.5733, -109.5498))
+        )
         val fakeDataSource = FakeCarTrailDataSource(
             nearbyFeed = CarTrailFeed.PermissionMissing,
-            regions = listOf(
-                OfflineRegion(
-                    id = "region_moab",
-                    name = "Moab Slickrock",
-                    centerLat = 38.5733,
-                    centerLon = -109.5498,
-                    radiusMiles = 20.0,
-                    trailCount = 48,
-                    downloadedAtMillis = 1700000000000L,
-                    approxSizeBytes = 256_000L,
-                    hasFullGeometry = true
-                )
-            ),
-            rides = listOf(
-                RecordedRide(
-                    id = "ride-1",
-                    title = "Morning Slickrock Loop",
-                    trailName = "Slickrock",
-                    startTimeMillis = 1700000000000L,
-                    endTimeMillis = 1700001800000L,
-                    durationSeconds = 1800L,
-                    distanceMiles = 6.4,
-                    avgSpeedMph = 12.8,
-                    maxSpeedMph = 22.4,
-                    elevationGainFeet = 810.0,
-                    routePoints = listOf(GeoPoint(38.5733, -109.5498))
-                )
-            ),
+            regions = listOf(region),
+            rides = listOf(ride),
             activeSnapshot = RideNotificationSnapshot(
                 status = RideRecordingStatus.RECORDING,
                 trailName = "Porcupine Rim",
@@ -246,6 +285,7 @@ class SingletrackCarAppRobolectricTest {
         val offlineTemplate = offlineScreen.onGetTemplate() as ListTemplate
         assertEquals(1, offlineTemplate.singleList?.items?.size)
         assertEquals("Moab Slickrock", (offlineTemplate.singleList?.items?.first() as Row).title?.toString())
+        assertBundlerRoundTrip(offlineTemplate)
 
         val ridesScreen = CarRecentRidesScreen(testCarContext, fakeDataSource)
         ScreenController(ridesScreen).moveToState(Lifecycle.State.RESUMED)
@@ -254,6 +294,221 @@ class SingletrackCarAppRobolectricTest {
         assertEquals(2, ridesTemplate.singleList?.items?.size)
         assertTrue((ridesTemplate.singleList?.items?.get(0) as Row).title.toString().contains("Active Ride"))
         assertEquals("Morning Slickrock Loop", (ridesTemplate.singleList?.items?.get(1) as Row).title?.toString())
+        assertBundlerRoundTrip(ridesTemplate)
+
+        val rideDetailScreen = CarRideDetailScreen(testCarContext, ride, MeasurementUnit.IMPERIAL)
+        assertBundlerRoundTrip(rideDetailScreen.onGetTemplate())
+    }
+
+    @Test
+    fun `DefaultCarTrailDataSource loads saved offline trails immediately and keeps current location enabled when permitted`() = runBlocking {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        Shadows.shadowOf(app).grantPermissions(
+            Manifest.permission.ACCESS_FINE_LOCATION,
+            Manifest.permission.ACCESS_COARSE_LOCATION
+        )
+
+        val regionEntity = OfflineRegionEntity(
+            id = "region_bentonville",
+            name = "Bentonville, AR",
+            centerLat = 36.3729,
+            centerLon = -94.2088,
+            radiusMiles = 20.0,
+            trailCount = 1,
+            downloadedAtMillis = 1700000000000L,
+            approxSizeBytes = 12_000L,
+            hasFullGeometry = true
+        )
+        val trailEntity = CachedTrailEntity(
+            regionId = "region_bentonville",
+            osmKey = "way/9001",
+            osmType = "way",
+            osmId = 9001L,
+            name = "Slaughter Pen",
+            difficultyName = TrailDifficulty.INTERMEDIATE.name,
+            rawDifficultyTag = "mtb:scale=1",
+            surface = "Dirt",
+            centerLat = 36.3812,
+            centerLon = -94.2104,
+            lengthMiles = 3.4,
+            operatorName = null,
+            networkName = "Slaughter Pen Trails",
+            description = null,
+            oneway = null,
+            uphillScale = null,
+            isDesignatedMtb = true,
+            geometryEncoded = "",
+            elevationGainFeet = 320,
+            elevationProfileEncoded = ""
+        )
+        SingletrackDatabase.getInstance(app).offlineTrailDao().replaceRegionWithTrails(
+            regionEntity,
+            listOf(trailEntity)
+        )
+
+        val prefs = AppPreferences(app)
+        prefs.loadOfflineMapsByDefault = true
+        prefs.defaultOfflineRegionId = regionEntity.id
+
+        val dataSource = DefaultCarTrailDataSource(app)
+        val nearbyFeed = dataSource.loadNearbyTrails(forceRefresh = false)
+        assertTrue("Expected Loaded offline feed, got $nearbyFeed", nearbyFeed is CarTrailFeed.Loaded)
+        val loaded = nearbyFeed as CarTrailFeed.Loaded
+        assertTrue(loaded.isFromOfflineCache)
+        assertTrue(loaded.hasLiveLocation)
+        assertEquals(1, loaded.trails.size)
+        assertEquals("Slaughter Pen", loaded.trails.first().name)
+
+        val testCarContext = TestCarContext.createCarContext(app)
+        val regionTrailsScreen = CarOfflineRegionTrailsScreen(
+            testCarContext,
+            OfflineRegion(
+                id = regionEntity.id,
+                name = regionEntity.name,
+                centerLat = regionEntity.centerLat,
+                centerLon = regionEntity.centerLon,
+                radiusMiles = regionEntity.radiusMiles,
+                trailCount = regionEntity.trailCount,
+                downloadedAtMillis = regionEntity.downloadedAtMillis,
+                approxSizeBytes = regionEntity.approxSizeBytes,
+                hasFullGeometry = regionEntity.hasFullGeometry
+            ),
+            dataSource
+        )
+        ScreenController(regionTrailsScreen).moveToState(Lifecycle.State.RESUMED)
+        val mapTemplate = waitForLoadedMapTemplate(regionTrailsScreen)
+        assertFalse(mapTemplate.isLoading)
+        assertTrue(mapTemplate.isCurrentLocationEnabled)
+        assertEquals(1, mapTemplate.itemList?.items?.size)
+        assertBundlerRoundTrip(mapTemplate)
+    }
+
+    @Test
+    fun `LocationProvider resolves LocationManager fallback fix when FusedLocationProviderClient has no fix`() = runBlocking {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        Shadows.shadowOf(app).grantPermissions(
+            Manifest.permission.ACCESS_FINE_LOCATION,
+            Manifest.permission.ACCESS_COARSE_LOCATION
+        )
+        val locationManager = app.getSystemService(Context.LOCATION_SERVICE) as LocationManager
+        val gpsFix = Location(LocationManager.GPS_PROVIDER).apply {
+            latitude = 38.5733
+            longitude = -109.5498
+            accuracy = 12f
+            time = System.currentTimeMillis()
+        }
+        Shadows.shadowOf(locationManager).setLastKnownLocation(LocationManager.GPS_PROVIDER, gpsFix)
+
+        val result = LocationProvider(app).getBestLastKnownLocation(resolveLabel = false, fusedTimeoutMs = 50L)
+        assertTrue("Expected Success from LocationManager fallback, got $result", result is DeviceLocationResult.Success)
+        val success = result as DeviceLocationResult.Success
+        assertEquals(38.5733, success.lat, 0.0001)
+        assertEquals(-109.5498, success.lon, 0.0001)
+    }
+
+    @Test
+    fun `CarOfflineRegionTrailsScreen recovers with retry MessageTemplate instead of infinite spinner on load error`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val testCarContext = TestCarContext.createCarContext(context)
+        val failingDataSource = FakeCarTrailDataSource(
+            nearbyFeed = CarTrailFeed.Error("DB read failed"),
+            offlineRegionFeed = CarTrailFeed.Error("Offline region read failed")
+        )
+        val region = OfflineRegion(
+            id = "region_fail",
+            name = "Broken Region",
+            centerLat = 38.5,
+            centerLon = -109.5,
+            radiusMiles = 20.0,
+            trailCount = 0,
+            downloadedAtMillis = 1700000000000L,
+            approxSizeBytes = 1024L,
+            hasFullGeometry = false
+        )
+        val screen = CarOfflineRegionTrailsScreen(testCarContext, region, failingDataSource)
+        ScreenController(screen).moveToState(Lifecycle.State.RESUMED)
+        Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+
+        val template = screen.onGetTemplate()
+        assertTrue("Expected MessageTemplate on offline error, got ${template::class.simpleName}", template is MessageTemplate)
+        val msg = template as MessageTemplate
+        assertTrue(msg.actions.any { it.title?.toString() == context.getString(R.string.car_action_retry) })
+        assertBundlerRoundTrip(msg)
+    }
+
+    @Test
+    fun `blank names and NaN distances do not crash PlaceListMapTemplate or Bundler`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val testCarContext = TestCarContext.createCarContext(context)
+        val badTrail = sampleTrail("way/bad", "   ", TrailDifficulty.UNRATED).copy(
+            distanceFromUserMiles = Double.NaN,
+            lengthMiles = Double.NaN
+        )
+        val screen = CarNearbyTrailsScreen(
+            testCarContext,
+            FakeCarTrailDataSource(
+                nearbyFeed = CarTrailFeed.Loaded(
+                    originLabel = "   ",
+                    originLat = 38.5733,
+                    originLon = -109.5498,
+                    trails = listOf(badTrail),
+                    isFromOfflineCache = true,
+                    hasLiveLocation = false
+                ),
+                locationPermissionGranted = true
+            )
+        )
+        ScreenController(screen).moveToState(Lifecycle.State.RESUMED)
+        Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+
+        val template = screen.onGetTemplate() as PlaceListMapTemplate
+        assertTrue(template.isCurrentLocationEnabled)
+        assertEquals("MTB Trail", (template.itemList?.items?.first() as Row).title?.toString())
+        assertBundlerRoundTrip(template)
+    }
+
+    private fun waitForLoadedMapTemplate(screen: CarOfflineRegionTrailsScreen): PlaceListMapTemplate {
+        val deadline = System.currentTimeMillis() + 5_000L
+        while (System.currentTimeMillis() < deadline) {
+            Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+            val tpl = screen.onGetTemplate()
+            if (tpl is PlaceListMapTemplate && !tpl.isLoading) {
+                return tpl
+            }
+            Thread.sleep(20L)
+        }
+        Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+        return screen.onGetTemplate() as PlaceListMapTemplate
+    }
+
+    private fun assertBundlerRoundTrip(template: Template) {
+        clearRobolectricCharacterStyleData(template)
+        val wrapper = TemplateWrapper.wrap(template)
+        val bundle = Bundler.toBundle(wrapper)
+        val restored = Bundler.fromBundle(bundle)
+        assertTrue(restored is TemplateWrapper)
+    }
+
+    private fun clearRobolectricCharacterStyleData(template: Template) {
+        val roboField = runCatching {
+            android.text.style.CharacterStyle::class.java.getDeclaredField("__robo_data__").apply {
+                isAccessible = true
+            }
+        }.getOrNull() ?: return
+
+        val items = when (template) {
+            is PlaceListMapTemplate -> template.itemList?.items.orEmpty()
+            is ListTemplate -> template.singleList?.items.orEmpty()
+            else -> emptyList()
+        }
+        for (item in items) {
+            val row = item as? Row ?: continue
+            for (carText in row.texts) {
+                for (spanWrapper in carText.spans) {
+                    runCatching { roboField.set(spanWrapper.carSpan, null) }
+                }
+            }
+        }
     }
 
     private fun sampleTrail(
@@ -286,15 +541,18 @@ class SingletrackCarAppRobolectricTest {
 
     private class FakeCarTrailDataSource(
         private val nearbyFeed: CarTrailFeed,
+        private val offlineRegionFeed: CarTrailFeed = nearbyFeed,
         private val regions: List<OfflineRegion> = emptyList(),
         private val rides: List<RecordedRide> = emptyList(),
-        private val activeSnapshot: RideNotificationSnapshot? = null
+        private val activeSnapshot: RideNotificationSnapshot? = null,
+        private val locationPermissionGranted: Boolean = true
     ) : CarTrailDataSource {
         override suspend fun loadNearbyTrails(forceRefresh: Boolean): CarTrailFeed = nearbyFeed
         override suspend fun loadOfflineRegions(): List<OfflineRegion> = regions
-        override suspend fun loadOfflineRegionTrails(region: OfflineRegion): CarTrailFeed = nearbyFeed
+        override suspend fun loadOfflineRegionTrails(region: OfflineRegion): CarTrailFeed = offlineRegionFeed
         override suspend fun loadRecentRides(): List<RecordedRide> = rides
         override fun currentMeasurementUnit(): MeasurementUnit = MeasurementUnit.IMPERIAL
         override fun activeRideSnapshot(): RideNotificationSnapshot? = activeSnapshot
+        override fun hasLocationPermission(): Boolean = locationPermissionGranted
     }
 }

@@ -13,8 +13,10 @@ import androidx.car.app.model.PaneTemplate
 import androidx.car.app.model.Row
 import androidx.car.app.model.Template
 import androidx.lifecycle.DefaultLifecycleObserver
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import com.example.R
+import com.example.car.CarTemplateHelpers.setCompatHeader
 import com.example.data.location.RideNotificationSnapshot
 import com.example.domain.model.MeasurementUnit
 import com.example.domain.model.RecordedRide
@@ -22,6 +24,7 @@ import com.example.domain.model.RideRecordingStatus
 import com.example.ui.components.FormatUtils
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
@@ -32,6 +35,7 @@ class CarRecentRidesScreen(
 ) : Screen(carContext), DefaultLifecycleObserver {
 
     private val screenScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private var loadJob: Job? = null
     private var isLoading = true
     private var rides: List<RecordedRide> = emptyList()
     private var activeSnapshot: RideNotificationSnapshot? = null
@@ -41,17 +45,21 @@ class CarRecentRidesScreen(
     }
 
     override fun onCreate(owner: LifecycleOwner) {
-        loadRides()
+        loadRides(notifyTemplateUpdate = false)
     }
 
     override fun onDestroy(owner: LifecycleOwner) {
+        loadJob?.cancel()
         screenScope.cancel()
     }
 
-    private fun loadRides() {
+    private fun loadRides(notifyTemplateUpdate: Boolean = true) {
+        loadJob?.cancel()
         isLoading = true
-        invalidate()
-        screenScope.launch {
+        if (notifyTemplateUpdate && lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
+            invalidate()
+        }
+        loadJob = screenScope.launch {
             activeSnapshot = dataSource.activeRideSnapshot()
                 ?.takeIf { it.status != RideRecordingStatus.IDLE }
             rides = runCatching { dataSource.loadRecentRides() }.getOrDefault(emptyList())
@@ -62,8 +70,7 @@ class CarRecentRidesScreen(
 
     override fun onGetTemplate(): Template {
         val builder = ListTemplate.Builder()
-            .setTitle(carContext.getString(R.string.car_title_recent_rides))
-            .setHeaderAction(Action.BACK)
+            .setCompatHeader(carContext, carContext.getString(R.string.car_title_recent_rides), Action.BACK)
 
         if (isLoading) {
             return builder.setLoading(true).build()
@@ -79,11 +86,13 @@ class CarRecentRidesScreen(
 
         activeSnapshot?.let { active ->
             val stateLabel = if (active.status == RideRecordingStatus.PAUSED) "Paused Ride" else "Active Ride"
-            val title = active.trailName?.takeIf { it.isNotBlank() }?.let { "$stateLabel: $it" } ?: stateLabel
+            val title = active.trailName?.trim()?.takeIf { it.isNotBlank() }?.let { "$stateLabel: $it" } ?: stateLabel
+            val safeDist = active.distanceMiles.takeIf { it.isFinite() && it >= 0.0 } ?: 0.0
+            val safeSpeed = active.currentSpeedMph.takeIf { it.isFinite() && it >= 0.0 } ?: 0.0
             val metricsLine = listOf(
                 FormatUtils.formatDuration(active.elapsedSeconds),
-                FormatUtils.formatDistance(active.distanceMiles, unit, decimals = 2),
-                FormatUtils.formatSpeed(active.currentSpeedMph, unit)
+                FormatUtils.formatDistance(safeDist, unit, decimals = 2),
+                FormatUtils.formatSpeed(safeSpeed, unit)
             ).joinToString(" • ")
             listBuilder.addItem(
                 Row.Builder()
@@ -102,19 +111,25 @@ class CarRecentRidesScreen(
             listBuilder.setNoItemsMessage(carContext.getString(R.string.car_empty_recent_rides))
         } else {
             rides.take(remainingSlots).forEach { ride ->
+                val rideTitle = ride.title.trim().ifBlank { "MTB Ride" }
+                val safeDist = ride.distanceMiles.takeIf { it.isFinite() && it >= 0.0 } ?: 0.0
+                val safeClimb = ride.elevationGainFeet.takeIf { it.isFinite() && it >= 0.0 } ?: 0.0
                 val summary = listOf(
-                    FormatUtils.formatDistance(ride.distanceMiles, unit, decimals = 2),
+                    FormatUtils.formatDistance(safeDist, unit, decimals = 2),
                     FormatUtils.formatDuration(ride.durationSeconds),
-                    FormatUtils.formatElevation(ride.elevationGainFeet, unit, prefix = "+")
+                    FormatUtils.formatElevation(safeClimb, unit, prefix = "+")
                 ).joinToString(" • ")
                 val dateLine = FormatUtils.formatTimestamp(ride.startTimeMillis)
                 listBuilder.addItem(
                     Row.Builder()
-                        .setTitle(ride.title)
+                        .setTitle(rideTitle)
                         .addText(summary)
                         .addText(dateLine)
                         .setOnClickListener {
-                            screenManager.push(CarRideDetailScreen(carContext, ride, unit))
+                            CarTemplateHelpers.safePush(
+                                screenManager,
+                                CarRideDetailScreen(carContext, ride, unit)
+                            )
                         }
                         .build()
                 )
@@ -134,8 +149,15 @@ class CarRideDetailScreen(
 ) : Screen(carContext) {
 
     override fun onGetTemplate(): Template {
-        val distanceAndTime = "${FormatUtils.formatDistance(ride.distanceMiles, measurementUnit, decimals = 2)} • ${FormatUtils.formatDuration(ride.durationSeconds)}"
-        val speedAndClimb = "Avg ${FormatUtils.formatSpeed(ride.avgSpeedMph, measurementUnit)} • Max ${FormatUtils.formatSpeed(ride.maxSpeedMph, measurementUnit)} • ${FormatUtils.formatElevation(ride.elevationGainFeet, measurementUnit, prefix = "+")}"
+        val rideTitle = ride.trailName?.trim()?.takeIf { it.isNotBlank() }
+            ?: ride.title.trim().ifBlank { "MTB Ride" }
+        val safeDist = ride.distanceMiles.takeIf { it.isFinite() && it >= 0.0 } ?: 0.0
+        val safeAvg = ride.avgSpeedMph.takeIf { it.isFinite() && it >= 0.0 } ?: 0.0
+        val safeMax = ride.maxSpeedMph.takeIf { it.isFinite() && it >= 0.0 } ?: 0.0
+        val safeClimb = ride.elevationGainFeet.takeIf { it.isFinite() && it >= 0.0 } ?: 0.0
+
+        val distanceAndTime = "${FormatUtils.formatDistance(safeDist, measurementUnit, decimals = 2)} • ${FormatUtils.formatDuration(ride.durationSeconds)}"
+        val speedAndClimb = "Avg ${FormatUtils.formatSpeed(safeAvg, measurementUnit)} • Max ${FormatUtils.formatSpeed(safeMax, measurementUnit)} • ${FormatUtils.formatElevation(safeClimb, measurementUnit, prefix = "+")}"
         val recordedAt = FormatUtils.formatTimestamp(ride.startTimeMillis)
 
         val paneBuilder = Pane.Builder()
@@ -171,7 +193,9 @@ class CarRideDetailScreen(
             )
         }
 
-        val startPoint = ride.routePoints.firstOrNull()
+        val startPoint = ride.routePoints.firstOrNull {
+            CarTemplateHelpers.isValidCoordinate(it.lat, it.lon)
+        }
         if (startPoint != null) {
             paneBuilder.addAction(
                 Action.Builder()
@@ -183,7 +207,7 @@ class CarRideDetailScreen(
                             carContext = carContext,
                             lat = startPoint.lat,
                             lon = startPoint.lon,
-                            label = ride.trailName ?: ride.title
+                            label = rideTitle
                         )
                     }
                     .build()
@@ -191,8 +215,7 @@ class CarRideDetailScreen(
         }
 
         return PaneTemplate.Builder(paneBuilder.build())
-            .setTitle(ride.trailName?.takeIf { it.isNotBlank() } ?: ride.title)
-            .setHeaderAction(Action.BACK)
+            .setCompatHeader(carContext, rideTitle, Action.BACK)
             .build()
     }
 }

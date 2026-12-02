@@ -5,13 +5,16 @@ import androidx.car.app.Screen
 import androidx.car.app.model.Action
 import androidx.car.app.model.CarColor
 import androidx.car.app.model.CarLocation
+import androidx.car.app.model.MessageTemplate
 import androidx.car.app.model.Place
 import androidx.car.app.model.PlaceListMapTemplate
 import androidx.car.app.model.PlaceMarker
 import androidx.car.app.model.Template
 import androidx.lifecycle.DefaultLifecycleObserver
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import com.example.R
+import com.example.car.CarTemplateHelpers.setCompatHeader
 import com.example.domain.model.OfflineRegion
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -30,27 +33,53 @@ class CarOfflineRegionTrailsScreen(
     private var loadJob: Job? = null
     private var isLoading = true
     private var loadedFeed: CarTrailFeed.Loaded? = null
+    private var errorMessage: String? = null
 
     init {
         lifecycle.addObserver(this)
     }
 
     override fun onCreate(owner: LifecycleOwner) {
-        loadTrails()
+        loadTrails(notifyTemplateUpdate = false)
     }
 
     override fun onDestroy(owner: LifecycleOwner) {
+        loadJob?.cancel()
         screenScope.cancel()
     }
 
-    private fun loadTrails() {
+    private fun loadTrails(notifyTemplateUpdate: Boolean = true) {
         loadJob?.cancel()
         isLoading = true
-        invalidate()
+        errorMessage = null
+        if (notifyTemplateUpdate && lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
+            invalidate()
+        }
         loadJob = screenScope.launch {
-            val result = runCatching { dataSource.loadOfflineRegionTrails(region) }.getOrNull()
-            if (result is CarTrailFeed.Loaded) {
-                loadedFeed = result
+            val result = runCatching {
+                dataSource.loadOfflineRegionTrails(region)
+            }.getOrElse { err ->
+                CarTrailFeed.Error(
+                    err.localizedMessage?.takeIf { it.isNotBlank() }
+                        ?: carContext.getString(R.string.car_offline_region_error_message)
+                )
+            }
+            when (result) {
+                is CarTrailFeed.Loaded -> {
+                    loadedFeed = result
+                    errorMessage = null
+                }
+                is CarTrailFeed.Error -> {
+                    errorMessage = result.message.ifBlank {
+                        carContext.getString(R.string.car_offline_region_error_message)
+                    }
+                }
+                CarTrailFeed.PermissionMissing -> {
+                    errorMessage = carContext.getString(R.string.car_location_permission_message)
+                }
+                CarTrailFeed.LocationUnavailable -> {
+                    errorMessage = carContext.getString(R.string.car_offline_region_error_message)
+                }
             }
             isLoading = false
             invalidate()
@@ -58,9 +87,29 @@ class CarOfflineRegionTrailsScreen(
     }
 
     override fun onGetTemplate(): Template {
+        val regionTitle = region.name.trim().ifBlank {
+            carContext.getString(R.string.car_title_offline_regions)
+        }
+        val canShowLocationDot = dataSource.hasLocationPermission()
+
+        val currentError = errorMessage
+        if (!isLoading && currentError != null && loadedFeed == null) {
+            return MessageTemplate.Builder(currentError)
+                .setCompatHeader(carContext, regionTitle, Action.BACK)
+                .addAction(
+                    Action.Builder()
+                        .setTitle(carContext.getString(R.string.car_action_retry))
+                        .setFlags(Action.FLAG_PRIMARY)
+                        .setOnClickListener { loadTrails() }
+                        .build()
+                )
+                .build()
+        }
+
         val builder = PlaceListMapTemplate.Builder()
-            .setTitle(region.name)
+            .setTitle(regionTitle)
             .setHeaderAction(Action.BACK)
+            .setCurrentLocationEnabled(canShowLocationDot)
             .setOnContentRefreshListener { loadTrails() }
 
         val currentFeed = loadedFeed
@@ -75,20 +124,24 @@ class CarOfflineRegionTrailsScreen(
             unit = unit,
             emptyMessage = carContext.getString(R.string.car_empty_nearby_trails),
             onTrailSelected = { trail ->
-                screenManager.push(CarTrailDetailScreen(carContext, trail, unit))
+                CarTemplateHelpers.safePush(
+                    screenManager,
+                    CarTrailDetailScreen(carContext, trail, unit)
+                )
             }
         )
-        val anchor = Place.Builder(CarLocation.create(currentFeed.originLat, currentFeed.originLon))
-            .setMarker(
-                PlaceMarker.Builder()
-                    .setColor(CarColor.SECONDARY)
-                    .build()
-            )
-            .build()
+        if (CarTemplateHelpers.isValidCoordinate(currentFeed.originLat, currentFeed.originLon)) {
+            val anchor = Place.Builder(CarLocation.create(currentFeed.originLat, currentFeed.originLon))
+                .setMarker(
+                    PlaceMarker.Builder()
+                        .setColor(CarColor.SECONDARY)
+                        .build()
+                )
+                .build()
+            builder.setAnchor(anchor)
+        }
 
         return builder
-            .setCurrentLocationEnabled(currentFeed.hasLiveLocation)
-            .setAnchor(anchor)
             .setItemList(itemList)
             .build()
     }

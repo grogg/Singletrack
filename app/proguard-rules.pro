@@ -2,7 +2,7 @@
 -repackageclasses 'o'
 -allowaccessmodification
 -renamesourcefileattribute SourceFile
--keepattributes SourceFile,LineNumberTable
+-keepattributes SourceFile,LineNumberTable,*Annotation*,Signature,InnerClasses,EnclosingMethod
 
 # Strip verbose/debug logging calls in release DEX
 -assumenosideeffects class android.util.Log {
@@ -22,3 +22,16 @@
 -dontwarn org.openjsse.javax.net.ssl.SSLParameters
 -dontwarn org.openjsse.javax.net.ssl.SSLSocket
 -dontwarn org.openjsse.net.ssl.OpenJSSE
+
+# Android for Cars App Library (Bundler & CarHardwareManager rely on reflection & annotations)
+-keep @androidx.car.app.annotations.CarProtocol class * { *; }
+-keep @androidx.car.app.annotations.KeepFields class * { *; }
+-keep class androidx.car.app.annotations.** { *; }
+-keep class androidx.car.app.model.** { *; }
+-keep class androidx.car.app.navigation.model.** { *; }
+-keep class androidx.car.app.hardware.** { *; }
+-keep class androidx.car.app.serialization.** { *; }
+-keep class androidx.car.app.CarAppPermissionActivity { *; }
+-keep class androidx.car.app.CarAppMetadataHolderService { *; }
+-keep class com.example.car.SingletrackCarAppService { *; }
+

@@ -1,19 +1,33 @@
 package com.example.car
 
 import android.content.Context
+import android.location.Location
+import androidx.car.app.CarContext
+import androidx.car.app.hardware.CarHardwareManager
+import androidx.car.app.hardware.common.CarValue
+import androidx.car.app.hardware.common.OnCarDataAvailableListener
+import androidx.car.app.hardware.info.CarHardwareLocation
+import androidx.car.app.hardware.info.CarSensors
+import androidx.core.content.ContextCompat
 import com.example.data.local.AppPreferences
 import com.example.data.local.SingletrackDatabase
 import com.example.data.location.DeviceLocationResult
 import com.example.data.location.LocationProvider
 import com.example.data.location.RideNotificationSnapshot
 import com.example.data.location.RideRecordingNotificationBus
+import com.example.data.repository.GeoUtils
 import com.example.data.repository.RideRepository
 import com.example.data.repository.TrailRepository
 import com.example.domain.model.MeasurementUnit
 import com.example.domain.model.OfflineRegion
 import com.example.domain.model.RecordedRide
 import com.example.domain.model.Trail
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeoutOrNull
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.coroutines.resume
 
 sealed interface CarTrailFeed {
     data class Loaded(
@@ -37,11 +51,13 @@ interface CarTrailDataSource {
     suspend fun loadRecentRides(): List<RecordedRide>
     fun currentMeasurementUnit(): MeasurementUnit
     fun activeRideSnapshot(): RideNotificationSnapshot?
+    fun hasLocationPermission(): Boolean
 }
 
 class DefaultCarTrailDataSource(
     context: Context
 ) : CarTrailDataSource {
+    private val carContext: CarContext? = context as? CarContext
     private val appContext = context.applicationContext
     private val dao = SingletrackDatabase.getInstance(appContext).offlineTrailDao()
     private val trailRepository = TrailRepository(dao)
@@ -49,22 +65,66 @@ class DefaultCarTrailDataSource(
     private val locationProvider = LocationProvider(appContext)
     private val preferences = AppPreferences(appContext)
 
+    override fun hasLocationPermission(): Boolean = locationProvider.hasLocationPermission()
+
     override suspend fun loadNearbyTrails(forceRefresh: Boolean): CarTrailFeed {
-        return when (val locationResult = locationProvider.getCurrentLocation(resolveLabel = true)) {
+        val locationPermissionGranted = locationProvider.hasLocationPermission()
+
+        if (!forceRefresh && preferences.loadOfflineMapsByDefault) {
+            val cachedCoords = if (locationPermissionGranted) {
+                locationProvider.getBestLastKnownLocation(resolveLabel = false, fusedTimeoutMs = 200L)
+                    as? DeviceLocationResult.Success
+            } else {
+                null
+            }
+            val defaultOffline = fallbackOfflineFeed(
+                hasLiveLocation = locationPermissionGranted,
+                referenceLat = cachedCoords?.lat,
+                referenceLon = cachedCoords?.lon
+            )
+            if (defaultOffline != null) {
+                return defaultOffline
+            }
+        }
+
+        return when (val locationResult = resolveCarLocation(resolveLabel = true)) {
             DeviceLocationResult.PermissionMissing -> {
                 fallbackOfflineFeed(hasLiveLocation = false) ?: CarTrailFeed.PermissionMissing
             }
             DeviceLocationResult.Unavailable -> {
-                fallbackOfflineFeed(hasLiveLocation = false) ?: CarTrailFeed.LocationUnavailable
+                fallbackOfflineFeed(hasLiveLocation = locationPermissionGranted)
+                    ?: CarTrailFeed.LocationUnavailable
             }
             is DeviceLocationResult.Success -> {
-                val scanResult = trailRepository.fetchTrailsNear(
-                    lat = locationResult.lat,
-                    lon = locationResult.lon,
-                    forceRefresh = forceRefresh
-                )
+                val scanResult = withTimeoutOrNull(CAR_ONLINE_FETCH_TIMEOUT_MS) {
+                    trailRepository.fetchTrailsNear(
+                        lat = locationResult.lat,
+                        lon = locationResult.lon,
+                        forceRefresh = forceRefresh
+                    )
+                }
+
+                if (scanResult == null) {
+                    return fallbackOfflineFeed(
+                        hasLiveLocation = true,
+                        referenceLat = locationResult.lat,
+                        referenceLon = locationResult.lon
+                    ) ?: CarTrailFeed.Error("Trail lookup timed out. Check connection or browse Offline Regions.")
+                }
+
                 scanResult.fold(
                     onSuccess = { scan ->
+                        if (scan.trails.isEmpty()) {
+                            val nearbyOffline = fallbackOfflineFeed(
+                                hasLiveLocation = true,
+                                referenceLat = locationResult.lat,
+                                referenceLon = locationResult.lon,
+                                requireWithinRegionRadius = true
+                            )
+                            if (nearbyOffline != null && nearbyOffline.trails.isNotEmpty()) {
+                                return@fold nearbyOffline
+                            }
+                        }
                         CarTrailFeed.Loaded(
                             originLabel = scan.offlineRegionName ?: locationResult.label,
                             originLat = locationResult.lat,
@@ -80,7 +140,8 @@ class DefaultCarTrailDataSource(
                             referenceLat = locationResult.lat,
                             referenceLon = locationResult.lon
                         ) ?: CarTrailFeed.Error(
-                            err.localizedMessage ?: "Unable to load nearby MTB trails."
+                            err.localizedMessage?.takeIf { it.isNotBlank() }
+                                ?: "Unable to load nearby MTB trails."
                         )
                     }
                 )
@@ -93,10 +154,15 @@ class DefaultCarTrailDataSource(
     }
 
     override suspend fun loadOfflineRegionTrails(region: OfflineRegion): CarTrailFeed {
-        val locationResult = locationProvider.getCurrentLocation(resolveLabel = false)
-        val (refLat, refLon, hasLiveGps) = when (locationResult) {
-            is DeviceLocationResult.Success -> Triple(locationResult.lat, locationResult.lon, true)
-            else -> Triple(region.centerLat, region.centerLon, false)
+        val locationPermissionGranted = locationProvider.hasLocationPermission()
+        val cachedLocation = if (locationPermissionGranted) {
+            locationProvider.getBestLastKnownLocation(resolveLabel = false, fusedTimeoutMs = 200L)
+        } else {
+            DeviceLocationResult.PermissionMissing
+        }
+        val (refLat, refLon) = when (cachedLocation) {
+            is DeviceLocationResult.Success -> cachedLocation.lat to cachedLocation.lon
+            else -> region.centerLat to region.centerLon
         }
         val trails = trailRepository.loadOfflineRegionTrails(
             regionId = region.id,
@@ -104,12 +170,12 @@ class DefaultCarTrailDataSource(
             referenceLon = refLon
         )
         return CarTrailFeed.Loaded(
-            originLabel = region.name,
+            originLabel = region.name.ifBlank { "Offline Region" },
             originLat = region.centerLat,
             originLon = region.centerLon,
             trails = trails,
             isFromOfflineCache = true,
-            hasLiveLocation = hasLiveGps
+            hasLiveLocation = locationPermissionGranted
         )
     }
 
@@ -123,15 +189,114 @@ class DefaultCarTrailDataSource(
         return RideRecordingNotificationBus.latestSnapshot
     }
 
+    private suspend fun resolveCarLocation(resolveLabel: Boolean): DeviceLocationResult {
+        val primary = locationProvider.getCurrentLocation(resolveLabel = resolveLabel)
+        if (primary != DeviceLocationResult.Unavailable) {
+            return primary
+        }
+        val hardwareLoc = fetchCarHardwareLocation() ?: return DeviceLocationResult.Unavailable
+        val label = if (resolveLabel) {
+            locationProvider.reverseGeocodeLabel(hardwareLoc.latitude, hardwareLoc.longitude)
+        } else {
+            "${hardwareLoc.latitude}, ${hardwareLoc.longitude}"
+        }
+        return DeviceLocationResult.Success(
+            lat = hardwareLoc.latitude,
+            lon = hardwareLoc.longitude,
+            label = label
+        )
+    }
+
+    private suspend fun fetchCarHardwareLocation(): Location? {
+        val ctx = carContext ?: return null
+        if (!locationProvider.hasFineLocationPermission()) return null
+        val apiLevel = runCatching { ctx.carAppApiLevel }.getOrDefault(1)
+        if (apiLevel < 3) return null
+
+        val carSensors = runCatching {
+            ctx.getCarService(CarHardwareManager::class.java).carSensors
+        }.getOrNull() ?: return null
+
+        return withTimeoutOrNull(CAR_HARDWARE_LOCATION_TIMEOUT_MS) {
+            suspendCancellableCoroutine { cont ->
+                val resumed = AtomicBoolean(false)
+                var listenerRef: OnCarDataAvailableListener<CarHardwareLocation>? = null
+                val listener = OnCarDataAvailableListener<CarHardwareLocation> { data ->
+                    val locValue = data.location
+                    if (locValue.status == CarValue.STATUS_SUCCESS) {
+                        val loc = locValue.value
+                        if (loc != null &&
+                            loc.latitude.isFinite() &&
+                            loc.longitude.isFinite() &&
+                            loc.latitude in -90.0..90.0 &&
+                            loc.longitude in -180.0..180.0 &&
+                            !(loc.latitude == 0.0 && loc.longitude == 0.0) &&
+                            resumed.compareAndSet(false, true)
+                        ) {
+                            listenerRef?.let { runCatching { carSensors.removeCarHardwareLocationListener(it) } }
+                            if (cont.isActive) cont.resume(loc)
+                        }
+                    } else if (locValue.status == CarValue.STATUS_UNIMPLEMENTED &&
+                        resumed.compareAndSet(false, true)
+                    ) {
+                        listenerRef?.let { runCatching { carSensors.removeCarHardwareLocationListener(it) } }
+                        if (cont.isActive) cont.resume(null)
+                    }
+                }
+                listenerRef = listener
+                cont.invokeOnCancellation {
+                    runCatching { carSensors.removeCarHardwareLocationListener(listener) }
+                }
+                try {
+                    carSensors.addCarHardwareLocationListener(
+                        CarSensors.UPDATE_RATE_NORMAL,
+                        ContextCompat.getMainExecutor(ctx),
+                        listener
+                    )
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (_: Throwable) {
+                    if (resumed.compareAndSet(false, true) && cont.isActive) {
+                        cont.resume(null)
+                    }
+                }
+            }
+        }
+    }
+
     private suspend fun fallbackOfflineFeed(
         hasLiveLocation: Boolean,
         referenceLat: Double? = null,
-        referenceLon: Double? = null
+        referenceLon: Double? = null,
+        requireWithinRegionRadius: Boolean = false
     ): CarTrailFeed.Loaded? {
         val regions = trailRepository.getOfflineRegionsOnce()
         if (regions.isEmpty()) return null
+
         val preferredId = preferences.defaultOfflineRegionId
-        val selected = regions.firstOrNull { it.id == preferredId } ?: regions.first()
+        val selected = if (referenceLat != null && referenceLon != null) {
+            val withinRadius = regions
+                .filter {
+                    GeoUtils.haversineMiles(referenceLat, referenceLon, it.centerLat, it.centerLon) <=
+                        GeoUtils.RADIUS_TWENTY_MILES
+                }
+                .minByOrNull {
+                    GeoUtils.haversineMiles(referenceLat, referenceLon, it.centerLat, it.centerLon)
+                }
+            when {
+                withinRadius != null -> withinRadius
+                requireWithinRegionRadius -> return null
+                else -> regions.firstOrNull { it.id == preferredId }
+                    ?: regions.minByOrNull {
+                        GeoUtils.haversineMiles(referenceLat, referenceLon, it.centerLat, it.centerLon)
+                    }
+                    ?: regions.first()
+            }
+        } else {
+            if (requireWithinRegionRadius) return null
+            regions.firstOrNull { it.id == preferredId } ?: regions.first()
+        }
+
         val refLat = referenceLat ?: selected.centerLat
         val refLon = referenceLon ?: selected.centerLon
         val trails = trailRepository.loadOfflineRegionTrails(
@@ -139,13 +304,19 @@ class DefaultCarTrailDataSource(
             referenceLat = refLat,
             referenceLon = refLon
         )
+        val regionTitle = selected.name.trim().ifBlank { "Offline Region" }
         return CarTrailFeed.Loaded(
-            originLabel = "${selected.name} (Offline)",
+            originLabel = "$regionTitle (Offline)",
             originLat = selected.centerLat,
             originLon = selected.centerLon,
             trails = trails,
             isFromOfflineCache = true,
             hasLiveLocation = hasLiveLocation
         )
+    }
+
+    private companion object {
+        const val CAR_ONLINE_FETCH_TIMEOUT_MS = 7_500L
+        const val CAR_HARDWARE_LOCATION_TIMEOUT_MS = 1_200L
     }
 }

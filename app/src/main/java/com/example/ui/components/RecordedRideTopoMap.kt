@@ -2,7 +2,6 @@ package com.example.ui.components
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -12,18 +11,8 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Fullscreen
-import androidx.compose.material.icons.filled.FullscreenExit
-import androidx.compose.material.icons.filled.MyLocation
-import androidx.compose.material.icons.filled.Remove
-import androidx.compose.material3.FilledIconButton
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -44,7 +33,6 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -94,7 +82,6 @@ fun RecordedRideTopoMap(
     var centerLon by remember(ride.id, initialBounds) { mutableDoubleStateOf(initialBounds.centerLon) }
     var zoom by remember(ride.id, initialBounds) { mutableFloatStateOf(initialBounds.zoom) }
     var rotationDegrees by remember(ride.id, initialBounds) { mutableFloatStateOf(0f) }
-
     var canvasSize by remember { mutableStateOf(IntSize.Zero) }
 
     val baseTilePx = with(density) { 200.dp.toPx() }
@@ -159,38 +146,29 @@ fun RecordedRideTopoMap(
                 .fillMaxSize()
                 .clipToBounds()
                 .onSizeChanged { canvasSize = it }
-                .pointerInput(Unit) {
-                    detectTransformGestures { centroid, pan, gestureZoom, gestureRotation ->
-                        val updated = WebMercatorUtils.applyPinchPanZoom(
-                            current = MapCameraState(centerLat, centerLon, zoom, rotationDegrees),
-                            viewportWidth = size.width.toFloat(),
-                            viewportHeight = size.height.toFloat(),
-                            centroidX = centroid.x,
-                            centroidY = centroid.y,
-                            panX = pan.x,
-                            panY = pan.y,
-                            gestureZoom = gestureZoom,
-                            baseTilePx = baseTilePx,
-                            gestureRotation = gestureRotation
-                        )
+                .topoMapTransformGestures(
+                    baseTilePx = baseTilePx,
+                    currentCamera = { MapCameraState(centerLat, centerLon, zoom, rotationDegrees) },
+                    onCameraChanged = { updated, _ ->
                         centerLat = updated.centerLat
                         centerLon = updated.centerLon
                         zoom = updated.zoom
                         rotationDegrees = updated.rotationDegrees
                     }
-                }
+                )
         ) {
             drawFallbackTopoGrid(contourColor)
 
             val w = size.width
             val h = size.height
-            val cTileX = WebMercatorUtils.lonToTileX(centerLon, zoom.toDouble())
-            val cTileY = WebMercatorUtils.latToTileY(centerLat, zoom.toDouble())
-            fun toUnrotatedMap(pt: GeoPoint): Offset {
-                val px = w / 2f + ((WebMercatorUtils.lonToTileX(pt.lon, zoom.toDouble()) - cTileX) * baseTilePx).toFloat()
-                val py = h / 2f + ((WebMercatorUtils.latToTileY(pt.lat, zoom.toDouble()) - cTileY) * baseTilePx).toFloat()
-                return Offset(px, py)
-            }
+            val projector = TopoMapProjector.create(
+                centerLat = centerLat,
+                centerLon = centerLon,
+                zoom = zoom,
+                viewportWidth = w,
+                viewportHeight = h,
+                baseTilePx = baseTilePx
+            )
 
             rotate(degrees = rotationDegrees, pivot = Offset(w / 2f, h / 2f)) {
                 drawTopoTileBackdrop(
@@ -201,46 +179,35 @@ fun RecordedRideTopoMap(
                     baseTilePx = baseTilePx
                 )
 
-                // 2. Recorded GPS route trace
                 if (routePoints.size >= 2) {
                     reusableRoutePath.reset()
-                    val first = toUnrotatedMap(routePoints.first())
+                    val first = projector.toUnrotatedOffset(routePoints.first())
                     reusableRoutePath.moveTo(first.x, first.y)
                     for (i in 1 until routePoints.size) {
-                        val pt = toUnrotatedMap(routePoints[i])
+                        val pt = projector.toUnrotatedOffset(routePoints[i])
                         reusableRoutePath.lineTo(pt.x, pt.y)
                     }
 
-                    // Glow halo
-                    drawPath(
+                    drawCasedPath(
                         path = reusableRoutePath,
-                        color = routeAccent.copy(alpha = 0.28f),
-                        style = haloStroke
-                    )
-                    // Crisp white casing
-                    drawPath(
-                        path = reusableRoutePath,
-                        color = Color.White.copy(alpha = 0.96f),
-                        style = casingStroke
-                    )
-                    // Primary track stroke
-                    drawPath(
-                        path = reusableRoutePath,
-                        color = routeAccent,
-                        style = coreStroke
+                        coreColor = routeAccent,
+                        casingStroke = casingStroke,
+                        coreStroke = coreStroke,
+                        haloColor = routeAccent.copy(alpha = 0.28f),
+                        haloStroke = haloStroke
                     )
                 }
 
-                // 3. Start and Finish markers
-                val startPt = toUnrotatedMap(routePoints.first())
-                val endPt = toUnrotatedMap(routePoints.last())
-
-                drawCircle(color = Color.White, radius = 12f, center = startPt)
-                drawCircle(color = DifficultyEasyColor, radius = 8f, center = startPt)
+                drawPinMarker(
+                    center = projector.toUnrotatedOffset(routePoints.first()),
+                    fillColor = DifficultyEasyColor
+                )
 
                 if (routePoints.size >= 2) {
-                    drawCircle(color = Color.White, radius = 12f, center = endPt)
-                    drawCircle(color = routeAccent, radius = 8f, center = endPt)
+                    drawPinMarker(
+                        center = projector.toUnrotatedOffset(routePoints.last()),
+                        fillColor = routeAccent
+                    )
                 }
             }
 
@@ -249,16 +216,15 @@ fun RecordedRideTopoMap(
             }
 
             if (isFullScreen || zoom >= 12.5f) {
-                val startScreen = mapToScreenOffset(toUnrotatedMap(routePoints.first()), rotationDegrees)
+                val startScreen = mapToScreenOffset(projector.toUnrotatedOffset(routePoints.first()), rotationDegrees)
                 drawMapLabelBadge(measured = startBadgeLayout, anchor = startScreen)
                 if (routePoints.size >= 2) {
-                    val endScreen = mapToScreenOffset(toUnrotatedMap(routePoints.last()), rotationDegrees)
+                    val endScreen = mapToScreenOffset(projector.toUnrotatedOffset(routePoints.last()), rotationDegrees)
                     drawMapLabelBadge(measured = finishBadgeLayout, anchor = endScreen)
                 }
             }
         }
 
-        // Floating HUD
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -289,15 +255,7 @@ fun RecordedRideTopoMap(
                     )
                 }
 
-                Text(
-                    text = "© OpenTopoMap • OSM",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.82f))
-                        .padding(horizontal = 7.dp, vertical = 3.dp)
-                )
+                MapAttributionBadge(backgroundAlpha = 0.82f)
             }
 
             Row(
@@ -312,72 +270,28 @@ fun RecordedRideTopoMap(
                     onResetNorth = { rotationDegrees = 0f },
                     testTag = "ride_map_compass_button"
                 )
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    if (onToggleFullScreen != null) {
-                        FilledIconButton(
-                            onClick = onToggleFullScreen,
-                            colors = IconButtonDefaults.filledIconButtonColors(
-                                containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.95f),
-                                contentColor = MaterialTheme.colorScheme.onPrimaryContainer
-                            ),
-                            modifier = Modifier
-                                .size(48.dp)
-                                .testTag(
-                                    if (isFullScreen) "exit_fullscreen_ride_map" else "ride_map_expand_button"
-                                )
-                        ) {
-                            Icon(
-                                imageVector = if (isFullScreen) Icons.Filled.FullscreenExit else Icons.Filled.Fullscreen,
-                                contentDescription = if (isFullScreen) {
-                                    "Exit full screen ride map"
-                                } else {
-                                    "Expand ride route to full screen"
-                                }
-                            )
-                        }
-                    }
-                    FilledIconButton(
-                        onClick = { zoom = (zoom + 0.8f).coerceAtMost(17.5f) },
-                        colors = IconButtonDefaults.filledIconButtonColors(
-                            containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
-                            contentColor = MaterialTheme.colorScheme.onSurface
-                        ),
-                        modifier = Modifier
-                            .size(48.dp)
-                            .testTag("ride_map_zoom_in_button")
-                    ) {
-                        Icon(Icons.Filled.Add, contentDescription = "Zoom in ride map")
-                    }
-                    FilledIconButton(
-                        onClick = { zoom = (zoom - 0.8f).coerceAtLeast(8.5f) },
-                        colors = IconButtonDefaults.filledIconButtonColors(
-                            containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
-                            contentColor = MaterialTheme.colorScheme.onSurface
-                        ),
-                        modifier = Modifier
-                            .size(48.dp)
-                            .testTag("ride_map_zoom_out_button")
-                    ) {
-                        Icon(Icons.Filled.Remove, contentDescription = "Zoom out ride map")
-                    }
-                    FilledIconButton(
-                        onClick = {
-                            centerLat = initialBounds.centerLat
-                            centerLon = initialBounds.centerLon
-                            zoom = initialBounds.zoom
-                            rotationDegrees = 0f
-                        },
-                        colors = IconButtonDefaults.filledIconButtonColors(
-                            containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
-                            contentColor = MaterialTheme.colorScheme.onSurface
-                        ),
-                        modifier = Modifier
-                            .size(48.dp)
-                            .testTag("ride_map_recenter_button")
-                    ) {
-                        Icon(Icons.Filled.MyLocation, contentDescription = "Recenter ride route")
-                    }
-                }
+                MapZoomRecenterControlsColumn(
+                    isFullScreen = isFullScreen,
+                    onToggleFullScreen = onToggleFullScreen,
+                    fullScreenButtonTag = "ride_map_expand_button",
+                    exitFullScreenButtonTag = "exit_fullscreen_ride_map",
+                    expandContentDescription = "Expand ride route to full screen",
+                    exitContentDescription = "Exit full screen ride map",
+                    onZoomIn = { zoom = (zoom + 0.8f).coerceAtMost(17.5f) },
+                    zoomInTag = "ride_map_zoom_in_button",
+                    zoomInContentDescription = "Zoom in ride map",
+                    onZoomOut = { zoom = (zoom - 0.8f).coerceAtLeast(8.5f) },
+                    zoomOutTag = "ride_map_zoom_out_button",
+                    zoomOutContentDescription = "Zoom out ride map",
+                    onRecenter = {
+                        centerLat = initialBounds.centerLat
+                        centerLon = initialBounds.centerLon
+                        zoom = initialBounds.zoom
+                        rotationDegrees = 0f
+                    },
+                    recenterTag = "ride_map_recenter_button",
+                    recenterContentDescription = "Recenter ride route"
+                )
             }
         }
     }

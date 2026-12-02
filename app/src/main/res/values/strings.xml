@@ -26,12 +26,16 @@
     <string name="car_action_offline">Offline</string>
     <string name="car_action_rides">Rides</string>
     <string name="car_action_refresh">Refresh</string>
+    <string name="car_action_grant_location">Allow Location</string>
+    <string name="car_action_retry">Retry</string>
     <string name="car_action_drive_to_trailhead">Drive to Trailhead</string>
     <string name="car_action_drive_to_start">Drive to Start</string>
     <string name="car_empty_nearby_trails">No MTB trails found nearby. Try Offline Regions or tap Refresh.</string>
     <string name="car_empty_offline_regions">No offline trail regions downloaded yet. Save a region on your phone before heading out.</string>
     <string name="car_empty_recent_rides">No recorded MTB rides yet.</string>
-    <string name="car_location_permission_message">Enable Location permission in Singletrack MTB on your phone to discover trailheads near your car, or browse saved Offline Regions.</string>
+    <string name="car_location_permission_message">Location permission is needed to find nearby trailheads and show your position on the map, or browse saved Offline Regions.</string>
+    <string name="car_permission_phone_hint">Check your phone when safely parked to finish granting location permission.</string>
     <string name="car_location_unavailable_message">Waiting for GPS fix. Check location services or browse saved Offline Regions.</string>
+    <string name="car_offline_region_error_message">Unable to load trails for this offline region. Tap Retry to try again.</string>
     <string name="car_navigation_unavailable_toast">No compatible car navigation app found for turn-by-turn directions.</string>
 </resources>

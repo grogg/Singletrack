@@ -9,12 +9,15 @@ import androidx.car.app.model.ListTemplate
 import androidx.car.app.model.Row
 import androidx.car.app.model.Template
 import androidx.lifecycle.DefaultLifecycleObserver
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import com.example.R
+import com.example.car.CarTemplateHelpers.setCompatHeader
 import com.example.domain.model.OfflineRegion
 import com.example.ui.components.FormatUtils
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
@@ -25,6 +28,7 @@ class CarOfflineRegionsScreen(
 ) : Screen(carContext), DefaultLifecycleObserver {
 
     private val screenScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private var loadJob: Job? = null
     private var isLoading = true
     private var regions: List<OfflineRegion> = emptyList()
 
@@ -33,17 +37,21 @@ class CarOfflineRegionsScreen(
     }
 
     override fun onCreate(owner: LifecycleOwner) {
-        loadRegions()
+        loadRegions(notifyTemplateUpdate = false)
     }
 
     override fun onDestroy(owner: LifecycleOwner) {
+        loadJob?.cancel()
         screenScope.cancel()
     }
 
-    private fun loadRegions() {
+    private fun loadRegions(notifyTemplateUpdate: Boolean = true) {
+        loadJob?.cancel()
         isLoading = true
-        invalidate()
-        screenScope.launch {
+        if (notifyTemplateUpdate && lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
+            invalidate()
+        }
+        loadJob = screenScope.launch {
             regions = runCatching { dataSource.loadOfflineRegions() }.getOrDefault(emptyList())
             isLoading = false
             invalidate()
@@ -52,8 +60,7 @@ class CarOfflineRegionsScreen(
 
     override fun onGetTemplate(): Template {
         val builder = ListTemplate.Builder()
-            .setTitle(carContext.getString(R.string.car_title_offline_regions))
-            .setHeaderAction(Action.BACK)
+            .setCompatHeader(carContext, carContext.getString(R.string.car_title_offline_regions), Action.BACK)
 
         if (isLoading) {
             return builder.setLoading(true).build()
@@ -69,14 +76,18 @@ class CarOfflineRegionsScreen(
                 ConstraintManager.CONTENT_LIMIT_TYPE_LIST
             )
             regions.take(maxItems).forEach { region ->
-                val radiusLabel = FormatUtils.formatRadiusShort(region.radiusMiles, unit)
+                val regionTitle = region.name.trim().ifBlank { "Offline Region" }
+                val safeRadius = region.radiusMiles.takeIf { it.isFinite() && it > 0.0 } ?: 20.0
+                val radiusLabel = FormatUtils.formatRadiusShort(safeRadius, unit)
                 val geomLabel = if (region.hasFullGeometry) "Full trail routes" else "Trailheads"
+                val safeBytes = region.approxSizeBytes.coerceAtLeast(0L)
                 val row = Row.Builder()
-                    .setTitle(region.name)
-                    .addText("${region.trailCount} trails • $radiusLabel radius")
-                    .addText("$geomLabel • ${FormatUtils.formatBytes(region.approxSizeBytes)}")
+                    .setTitle(regionTitle)
+                    .addText("${region.trailCount.coerceAtLeast(0)} trails • $radiusLabel radius")
+                    .addText("$geomLabel • ${FormatUtils.formatBytes(safeBytes)}")
                     .setOnClickListener {
-                        screenManager.push(
+                        CarTemplateHelpers.safePush(
+                            screenManager,
                             CarOfflineRegionTrailsScreen(carContext, region, dataSource)
                         )
                     }

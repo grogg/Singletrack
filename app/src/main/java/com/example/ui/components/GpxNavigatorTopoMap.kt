@@ -2,7 +2,6 @@ package com.example.ui.components
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -16,17 +15,11 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CenterFocusStrong
 import androidx.compose.material.icons.filled.Explore
-import androidx.compose.material.icons.filled.Fullscreen
-import androidx.compose.material.icons.filled.FullscreenExit
 import androidx.compose.material.icons.filled.GpsFixed
 import androidx.compose.material.icons.filled.GpsNotFixed
-import androidx.compose.material.icons.filled.Remove
-import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -37,6 +30,7 @@ import androidx.compose.runtime.mutableDoubleStateOf
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -51,7 +45,6 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -95,6 +88,7 @@ fun GpxNavigatorTopoMap(
     val density = LocalDensity.current
     val tileLoader = remember(context) { TopoTileLoader(context) }
     val textMeasurer = rememberTextMeasurer()
+    val latestDisableFollow by rememberUpdatedState(onDisableFollowLocation)
 
     val routeGeoPoints = remember(track.id, track.isReversed, track.points.size) {
         track.geoPoints
@@ -177,43 +171,32 @@ fun GpxNavigatorTopoMap(
                 .fillMaxSize()
                 .clipToBounds()
                 .onSizeChanged { canvasSize = it }
-                .pointerInput(Unit) {
-                    detectTransformGestures { centroid, pan, gestureZoom, gestureRotation ->
+                .topoMapTransformGestures(
+                    baseTilePx = baseTilePx,
+                    currentCamera = { MapCameraState(centerLat, centerLon, zoom, rotationDegrees) },
+                    onCameraChanged = { updated, pan ->
                         if (pan != Offset.Zero) {
-                            onDisableFollowLocation()
+                            latestDisableFollow()
                         }
-                        val updated = WebMercatorUtils.applyPinchPanZoom(
-                            current = MapCameraState(centerLat, centerLon, zoom, rotationDegrees),
-                            viewportWidth = size.width.toFloat(),
-                            viewportHeight = size.height.toFloat(),
-                            centroidX = centroid.x,
-                            centroidY = centroid.y,
-                            panX = pan.x,
-                            panY = pan.y,
-                            gestureZoom = gestureZoom,
-                            baseTilePx = baseTilePx,
-                            gestureRotation = gestureRotation
-                        )
                         centerLat = updated.centerLat
                         centerLon = updated.centerLon
                         zoom = updated.zoom
                         rotationDegrees = updated.rotationDegrees
                     }
-                }
+                )
         ) {
             drawFallbackTopoGrid(contourColor)
 
             val w = size.width
             val h = size.height
-            val zoomDouble = zoom.toDouble()
-            val cTileX = WebMercatorUtils.lonToTileX(centerLon, zoomDouble)
-            val cTileY = WebMercatorUtils.latToTileY(centerLat, zoomDouble)
-            fun toUnrotatedMap(pt: GeoPoint): Offset {
-                val px = w / 2f + ((WebMercatorUtils.lonToTileX(pt.lon, zoomDouble) - cTileX) * baseTilePx).toFloat()
-                val py = h / 2f + ((WebMercatorUtils.latToTileY(pt.lat, zoomDouble) - cTileY) * baseTilePx).toFloat()
-                return Offset(px, py)
-            }
-
+            val projector = TopoMapProjector.create(
+                centerLat = centerLat,
+                centerLon = centerLon,
+                zoom = zoom,
+                viewportWidth = w,
+                viewportHeight = h,
+                baseTilePx = baseTilePx
+            )
             val userLoc = navigationState.userLocation
 
             rotate(degrees = rotationDegrees, pivot = Offset(w / 2f, h / 2f)) {
@@ -226,46 +209,56 @@ fun GpxNavigatorTopoMap(
                 )
 
                 if (routeGeoPoints.isNotEmpty()) {
-                    val splitIdx = navigationState.nearestSegmentIndex.coerceIn(0, (routeGeoPoints.lastIndex - 1).coerceAtLeast(0))
+                    val splitIdx = navigationState.nearestSegmentIndex.coerceIn(
+                        0,
+                        (routeGeoPoints.lastIndex - 1).coerceAtLeast(0)
+                    )
                     val splitAnchor = navigationState.nearestPointOnTrack
 
-                    // 1. Remaining / Full route path
                     if (routeGeoPoints.size >= 2) {
                         val anchor = if (navigationState.isNavigating) splitAnchor else null
                         val startIdx = if (anchor != null) splitIdx + 1 else 1
                         if (anchor == null || startIdx < routeGeoPoints.size) {
                             reusableRemainingPath.reset()
-                            val firstPt = toUnrotatedMap(anchor ?: routeGeoPoints[0])
+                            val firstPt = projector.toUnrotatedOffset(anchor ?: routeGeoPoints[0])
                             reusableRemainingPath.moveTo(firstPt.x, firstPt.y)
                             for (i in startIdx until routeGeoPoints.size) {
-                                val nextPt = toUnrotatedMap(routeGeoPoints[i])
+                                val nextPt = projector.toUnrotatedOffset(routeGeoPoints[i])
                                 reusableRemainingPath.lineTo(nextPt.x, nextPt.y)
                             }
-                            drawPath(path = reusableRemainingPath, color = routeAccent.copy(alpha = 0.30f), style = haloStroke)
-                            drawPath(path = reusableRemainingPath, color = Color.White.copy(alpha = 0.96f), style = casingStroke)
-                            drawPath(path = reusableRemainingPath, color = routeAccent, style = coreStroke)
+                            drawCasedPath(
+                                path = reusableRemainingPath,
+                                coreColor = routeAccent,
+                                casingStroke = casingStroke,
+                                coreStroke = coreStroke,
+                                haloColor = routeAccent.copy(alpha = 0.30f),
+                                haloStroke = haloStroke
+                            )
                         }
 
-                        // 2. Completed progress segment while navigating
                         if (navigationState.isNavigating && (splitIdx > 0 || splitAnchor != null)) {
                             reusableCompletedPath.reset()
-                            val firstDone = toUnrotatedMap(routeGeoPoints[0])
+                            val firstDone = projector.toUnrotatedOffset(routeGeoPoints[0])
                             reusableCompletedPath.moveTo(firstDone.x, firstDone.y)
                             val clampedSplit = splitIdx.coerceAtMost(routeGeoPoints.lastIndex)
                             for (i in 1..clampedSplit) {
-                                val pt = toUnrotatedMap(routeGeoPoints[i])
+                                val pt = projector.toUnrotatedOffset(routeGeoPoints[i])
                                 reusableCompletedPath.lineTo(pt.x, pt.y)
                             }
                             if (splitAnchor != null) {
-                                val anchorPt = toUnrotatedMap(splitAnchor)
+                                val anchorPt = projector.toUnrotatedOffset(splitAnchor)
                                 reusableCompletedPath.lineTo(anchorPt.x, anchorPt.y)
                             }
-                            drawPath(path = reusableCompletedPath, color = Color.White.copy(alpha = 0.95f), style = casingStroke)
-                            drawPath(path = reusableCompletedPath, color = completedAccent, style = coreStroke)
+                            drawCasedPath(
+                                path = reusableCompletedPath,
+                                coreColor = completedAccent,
+                                casingStroke = casingStroke,
+                                coreStroke = coreStroke,
+                                casingAlpha = 0.95f
+                            )
                         }
                     }
 
-                    // 3. Connector line from user location back to track / target if approaching or off-route
                     val targetLoc = navigationState.targetPoint
                     if (navigationState.isNavigating && userLoc != null && targetLoc != null &&
                         (navigationState.routeStatus == GpxRouteStatus.OFF_ROUTE ||
@@ -273,35 +266,36 @@ fun GpxNavigatorTopoMap(
                     ) {
                         drawLine(
                             color = RiderBeaconBlue,
-                            start = toUnrotatedMap(userLoc),
-                            end = toUnrotatedMap(targetLoc),
+                            start = projector.toUnrotatedOffset(userLoc),
+                            end = projector.toUnrotatedOffset(targetLoc),
                             strokeWidth = 5f,
                             pathEffect = dashedTargetEffect
                         )
                     }
 
-                    // 4. GPX Waypoints
                     for (i in waypointLayouts.indices) {
                         val (wptGeo, _) = waypointLayouts[i]
-                        val pt = toUnrotatedMap(wptGeo)
-                        drawCircle(color = Color.White, radius = 10f, center = pt)
-                        drawCircle(color = WaypointAmber, radius = 6.5f, center = pt)
+                        drawPinMarker(
+                            center = projector.toUnrotatedOffset(wptGeo),
+                            fillColor = WaypointAmber,
+                            outerRadius = 10f,
+                            innerRadius = 6.5f
+                        )
                     }
 
-                    // 5. Start and Finish markers
-                    val startPt = toUnrotatedMap(routeGeoPoints.first())
-                    drawCircle(color = Color.White, radius = 12f, center = startPt)
-                    drawCircle(color = DifficultyEasyColor, radius = 8f, center = startPt)
-
-                    val endPt = if (routeGeoPoints.size >= 2) toUnrotatedMap(routeGeoPoints.last()) else null
-                    if (endPt != null) {
-                        drawCircle(color = Color.White, radius = 12f, center = endPt)
-                        drawCircle(color = routeAccent, radius = 8f, center = endPt)
+                    drawPinMarker(
+                        center = projector.toUnrotatedOffset(routeGeoPoints.first()),
+                        fillColor = DifficultyEasyColor
+                    )
+                    if (routeGeoPoints.size >= 2) {
+                        drawPinMarker(
+                            center = projector.toUnrotatedOffset(routeGeoPoints.last()),
+                            fillColor = routeAccent
+                        )
                     }
 
-                    // 6. Rider GPS Beacon & 2D directional heading cone
                     if (userLoc != null) {
-                        val userPt = toUnrotatedMap(userLoc)
+                        val userPt = projector.toUnrotatedOffset(userLoc)
                         val riderHeading = navigationState.userHeadingDegrees
                             ?: navigationState.bearingToTargetDegrees?.toFloat()
                         if (riderHeading != null) {
@@ -312,9 +306,14 @@ fun GpxNavigatorTopoMap(
                                 path = reusableHeadingConePath
                             )
                         }
-                        drawCircle(color = RiderBeaconBlue.copy(alpha = 0.24f), radius = 26f, center = userPt)
-                        drawCircle(color = Color.White, radius = 13f, center = userPt)
-                        drawCircle(color = RiderBeaconBlue, radius = 9f, center = userPt)
+                        drawPinMarker(
+                            center = userPt,
+                            fillColor = RiderBeaconBlue,
+                            outerRadius = 13f,
+                            innerRadius = 9f,
+                            haloColor = RiderBeaconBlue.copy(alpha = 0.24f),
+                            haloRadius = 26f
+                        )
                     }
                 }
             }
@@ -327,29 +326,27 @@ fun GpxNavigatorTopoMap(
                 if (isFullScreen || zoom >= 13.0f) {
                     for (i in waypointLayouts.indices) {
                         val (wptGeo, measured) = waypointLayouts[i]
-                        val pt = mapToScreenOffset(toUnrotatedMap(wptGeo), rotationDegrees)
+                        val pt = mapToScreenOffset(projector.toUnrotatedOffset(wptGeo), rotationDegrees)
                         drawMapLabelBadge(measured = measured, anchor = pt, badgeAlpha = 0.86f)
                     }
                 }
 
                 if (isFullScreen || zoom >= 12.2f) {
-                    val startScreen = mapToScreenOffset(toUnrotatedMap(routeGeoPoints.first()), rotationDegrees)
+                    val startScreen = mapToScreenOffset(projector.toUnrotatedOffset(routeGeoPoints.first()), rotationDegrees)
                     drawMapLabelBadge(measured = startBadgeLayout, anchor = startScreen)
                     if (routeGeoPoints.size >= 2) {
-                        val endScreen = mapToScreenOffset(toUnrotatedMap(routeGeoPoints.last()), rotationDegrees)
+                        val endScreen = mapToScreenOffset(projector.toUnrotatedOffset(routeGeoPoints.last()), rotationDegrees)
                         drawMapLabelBadge(measured = finishBadgeLayout, anchor = endScreen)
                     }
                 }
             }
         }
 
-        // Floating HUD Controls
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .then(hudPaddingModifier)
         ) {
-            // Top-left live cue pill (when fullscreen) + attribution
             Column(
                 modifier = Modifier
                     .align(Alignment.TopStart)
@@ -402,18 +399,9 @@ fun GpxNavigatorTopoMap(
                     }
                 }
 
-                Text(
-                    text = "© OpenTopoMap • OSM",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.84f))
-                        .padding(horizontal = 7.dp, vertical = 3.dp)
-                )
+                MapAttributionBadge(backgroundAlpha = 0.84f)
             }
 
-            // Top-right Map Controls (48dp touch targets; max 4 vertical so inline 240dp never clips)
             Row(
                 modifier = Modifier
                     .align(Alignment.TopEnd)
@@ -429,96 +417,49 @@ fun GpxNavigatorTopoMap(
                     )
 
                     if (navigationState.isNavigating) {
-                        FilledIconButton(
+                        MapHudIconButton(
                             onClick = onToggleFollowLocation,
-                            colors = IconButtonDefaults.filledIconButtonColors(
-                                containerColor = if (navigationState.followUserLocation) {
-                                    MaterialTheme.colorScheme.primary
-                                } else {
-                                    MaterialTheme.colorScheme.surface.copy(alpha = 0.92f)
-                                },
-                                contentColor = if (navigationState.followUserLocation) {
-                                    MaterialTheme.colorScheme.onPrimary
-                                } else {
-                                    MaterialTheme.colorScheme.onSurface
-                                }
-                            ),
-                            modifier = Modifier
-                                .size(48.dp)
-                                .testTag("gpx_toggle_follow_button")
-                        ) {
-                            Icon(
-                                imageVector = if (navigationState.followUserLocation) Icons.Filled.GpsFixed else Icons.Filled.GpsNotFixed,
-                                contentDescription = if (navigationState.followUserLocation) "Disable GPS follow lock" else "Follow GPS position"
-                            )
-                        }
+                            icon = if (navigationState.followUserLocation) Icons.Filled.GpsFixed else Icons.Filled.GpsNotFixed,
+                            contentDescription = if (navigationState.followUserLocation) "Disable GPS follow lock" else "Follow GPS position",
+                            testTag = "gpx_toggle_follow_button",
+                            containerColor = if (navigationState.followUserLocation) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.surface.copy(alpha = 0.92f)
+                            },
+                            contentColor = if (navigationState.followUserLocation) {
+                                MaterialTheme.colorScheme.onPrimary
+                            } else {
+                                MaterialTheme.colorScheme.onSurface
+                            }
+                        )
                     }
                 }
 
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    if (onToggleFullScreen != null) {
-                        FilledIconButton(
-                            onClick = onToggleFullScreen,
-                            colors = IconButtonDefaults.filledIconButtonColors(
-                                containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.95f),
-                                contentColor = MaterialTheme.colorScheme.onPrimaryContainer
-                            ),
-                            modifier = Modifier
-                                .size(48.dp)
-                                .testTag(if (isFullScreen) "gpx_exit_fullscreen_button" else "gpx_expand_map_button")
-                        ) {
-                            Icon(
-                                imageVector = if (isFullScreen) Icons.Filled.FullscreenExit else Icons.Filled.Fullscreen,
-                                contentDescription = if (isFullScreen) "Exit full screen GPX map" else "Expand GPX map to full screen"
-                            )
-                        }
-                    }
-
-                    FilledIconButton(
-                        onClick = { zoom = (zoom + 0.8f).coerceAtMost(17.5f) },
-                        colors = IconButtonDefaults.filledIconButtonColors(
-                            containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
-                            contentColor = MaterialTheme.colorScheme.onSurface
-                        ),
-                        modifier = Modifier
-                            .size(48.dp)
-                            .testTag("gpx_zoom_in_button")
-                    ) {
-                        Icon(Icons.Filled.Add, contentDescription = "Zoom in GPX map")
-                    }
-
-                    FilledIconButton(
-                        onClick = { zoom = (zoom - 0.8f).coerceAtLeast(8.5f) },
-                        colors = IconButtonDefaults.filledIconButtonColors(
-                            containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
-                            contentColor = MaterialTheme.colorScheme.onSurface
-                        ),
-                        modifier = Modifier
-                            .size(48.dp)
-                            .testTag("gpx_zoom_out_button")
-                    ) {
-                        Icon(Icons.Filled.Remove, contentDescription = "Zoom out GPX map")
-                    }
-
-                    FilledIconButton(
-                        onClick = {
-                            onDisableFollowLocation()
-                            centerLat = initialCamera.centerLat
-                            centerLon = initialCamera.centerLon
-                            zoom = initialCamera.zoom
-                            rotationDegrees = 0f
-                        },
-                        colors = IconButtonDefaults.filledIconButtonColors(
-                            containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
-                            contentColor = MaterialTheme.colorScheme.onSurface
-                        ),
-                        modifier = Modifier
-                            .size(48.dp)
-                            .testTag("gpx_recenter_map_button")
-                    ) {
-                        Icon(Icons.Filled.CenterFocusStrong, contentDescription = "Fit GPX route to screen")
-                    }
-                }
+                MapZoomRecenterControlsColumn(
+                    isFullScreen = isFullScreen,
+                    onToggleFullScreen = onToggleFullScreen,
+                    fullScreenButtonTag = "gpx_expand_map_button",
+                    exitFullScreenButtonTag = "gpx_exit_fullscreen_button",
+                    expandContentDescription = "Expand GPX map to full screen",
+                    exitContentDescription = "Exit full screen GPX map",
+                    onZoomIn = { zoom = (zoom + 0.8f).coerceAtMost(17.5f) },
+                    zoomInTag = "gpx_zoom_in_button",
+                    zoomInContentDescription = "Zoom in GPX map",
+                    onZoomOut = { zoom = (zoom - 0.8f).coerceAtLeast(8.5f) },
+                    zoomOutTag = "gpx_zoom_out_button",
+                    zoomOutContentDescription = "Zoom out GPX map",
+                    onRecenter = {
+                        onDisableFollowLocation()
+                        centerLat = initialCamera.centerLat
+                        centerLon = initialCamera.centerLon
+                        zoom = initialCamera.zoom
+                        rotationDegrees = 0f
+                    },
+                    recenterTag = "gpx_recenter_map_button",
+                    recenterContentDescription = "Fit GPX route to screen",
+                    recenterIcon = Icons.Filled.CenterFocusStrong
+                )
             }
         }
     }

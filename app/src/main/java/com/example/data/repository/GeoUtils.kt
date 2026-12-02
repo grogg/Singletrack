@@ -84,8 +84,8 @@ object GeoUtils {
         val rLat1 = Math.toRadians(lat1)
         val rLat2 = Math.toRadians(lat2)
 
-        val a = sin(dLat / 2).pow(2) +
-            cos(rLat1) * cos(rLat2) * sin(dLon / 2).pow(2)
+        val a = (sin(dLat / 2).pow(2) +
+            cos(rLat1) * cos(rLat2) * sin(dLon / 2).pow(2)).coerceIn(0.0, 1.0)
         val c = 2 * atan2(sqrt(a), sqrt(1 - a))
         return EARTH_RADIUS_MILES * c
     }

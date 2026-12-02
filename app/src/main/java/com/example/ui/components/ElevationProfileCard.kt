@@ -1,13 +1,10 @@
 package com.example.ui.components
 
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -29,14 +26,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.PathEffect
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.StrokeJoin
-import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -73,7 +63,6 @@ fun ElevationProfileCard(
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            // Header with icon, title, and Physical Effort badge
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -126,7 +115,6 @@ fun ElevationProfileCard(
                 }
 
                 profile != null -> {
-                    // Key climbing & gradient metrics
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween
@@ -164,7 +152,6 @@ fun ElevationProfileCard(
                         )
                     }
 
-                    // Terrain elevation curve
                     ElevationChartCanvas(
                         points = profile.points,
                         minElevFeet = profile.minElevationFeet,
@@ -301,10 +288,9 @@ private fun ElevationMetricItem(
 }
 
 @Immutable
-private data class ElevationChartStats(
+private data class NormalizedElevationSeries(
     val totalMiles: Double,
-    val minVal: Double,
-    val span: Double,
+    val normalizedPoints: List<Offset>,
     val peakIndex: Int
 )
 
@@ -315,12 +301,7 @@ private fun ElevationChartCanvas(
     maxElevFeet: Int,
     measurementUnit: MeasurementUnit
 ) {
-    val isDark = isSystemInDarkTheme()
-    val density = LocalDensity.current
-    val lineColor = if (isDark) TerracottaBright else Terracotta
-    val gridColor = MaterialTheme.colorScheme.outlineVariant
-    val peakColor = MaterialTheme.colorScheme.primary
-    val chartStats = remember(points) {
+    val series = remember(points) {
         val totalMiles = (points.lastOrNull()?.distanceMiles ?: 0.0).coerceAtLeast(0.05)
         var minVal = Double.POSITIVE_INFINITY
         var maxVal = Double.NEGATIVE_INFINITY
@@ -333,148 +314,33 @@ private fun ElevationChartCanvas(
                 peakIndex = i
             }
         }
-        ElevationChartStats(
+        val span = (maxVal - minVal).coerceAtLeast(25.0)
+        val normalized = points.map { pt ->
+            Offset(
+                x = (pt.distanceMiles / totalMiles).toFloat().coerceIn(0f, 1f),
+                y = ((pt.elevationFeet - minVal) / span).toFloat().coerceIn(0f, 1f)
+            )
+        }
+        NormalizedElevationSeries(
             totalMiles = totalMiles,
-            minVal = minVal,
-            span = (maxVal - minVal).coerceAtLeast(25.0),
+            normalizedPoints = normalized,
             peakIndex = peakIndex
         )
     }
-    val totalMiles = chartStats.totalMiles
-    val minVal = chartStats.minVal
-    val span = chartStats.span
-    val peakIndex = chartStats.peakIndex
-    val dashEffect = remember { PathEffect.dashPathEffect(floatArrayOf(8f, 8f), 0f) }
-    val strokePath = remember { Path() }
-    val fillPath = remember { Path() }
-    val fillBrushColors = remember(lineColor) {
-        listOf(
-            lineColor.copy(alpha = 0.34f),
-            lineColor.copy(alpha = 0.03f)
-        )
-    }
-    val lineStroke = remember(density) {
-        Stroke(
-            width = with(density) { 2.6.dp.toPx() },
-            cap = StrokeCap.Round,
-            join = StrokeJoin.Round
-        )
-    }
 
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .testTag("elevation_chart_canvas")
-    ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(118.dp)
-        ) {
-            Canvas(modifier = Modifier.fillMaxSize()) {
-                if (points.size < 2) return@Canvas
-
-                val padTop = 10.dp.toPx()
-                val padBottom = 10.dp.toPx()
-                val padH = 6.dp.toPx()
-                val chartWidth = (size.width - padH * 2f).coerceAtLeast(1f)
-                val chartHeight = (size.height - padTop - padBottom).coerceAtLeast(1f)
-                val gridStroke = 1.dp.toPx()
-
-                for (step in 0..2) {
-                    val y = padTop + chartHeight * (step / 2f)
-                    drawLine(
-                        color = gridColor,
-                        start = Offset(padH, y),
-                        end = Offset(size.width - padH, y),
-                        strokeWidth = gridStroke,
-                        pathEffect = dashEffect
-                    )
-                }
-
-                fun xFor(pt: ElevationPoint): Float {
-                    val xFrac = (pt.distanceMiles / totalMiles).toFloat().coerceIn(0f, 1f)
-                    return padH + xFrac * chartWidth
-                }
-
-                fun yFor(pt: ElevationPoint): Float {
-                    val yFrac = ((pt.elevationFeet - minVal) / span).toFloat().coerceIn(0f, 1f)
-                    return padTop + chartHeight * (1f - yFrac)
-                }
-
-                strokePath.reset()
-                var prevX = xFor(points[0])
-                var prevY = yFor(points[0])
-                val firstX = prevX
-                strokePath.moveTo(prevX, prevY)
-                for (i in 1 until points.size) {
-                    val currX = xFor(points[i])
-                    val currY = yFor(points[i])
-                    val midX = (prevX + currX) / 2f
-                    strokePath.cubicTo(midX, prevY, midX, currY, currX, currY)
-                    prevX = currX
-                    prevY = currY
-                }
-
-                fillPath.reset()
-                fillPath.addPath(strokePath)
-                fillPath.lineTo(prevX, padTop + chartHeight)
-                fillPath.lineTo(firstX, padTop + chartHeight)
-                fillPath.close()
-
-                drawPath(
-                    path = fillPath,
-                    brush = Brush.verticalGradient(
-                        colors = fillBrushColors,
-                        startY = padTop,
-                        endY = padTop + chartHeight
-                    )
-                )
-
-                drawPath(
-                    path = strokePath,
-                    color = lineColor,
-                    style = lineStroke
-                )
-
-                if (peakIndex in points.indices) {
-                    val peakPt = points[peakIndex]
-                    val peakOffset = Offset(xFor(peakPt), yFor(peakPt))
-                    drawCircle(
-                        color = Color.White,
-                        radius = 5.dp.toPx(),
-                        center = peakOffset
-                    )
-                    drawCircle(
-                        color = peakColor,
-                        radius = 3.2.dp.toPx(),
-                        center = peakOffset
-                    )
-                }
-            }
-        }
-
-        Spacer(modifier = Modifier.height(4.dp))
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Text(
-                text = FormatUtils.formatDistance(0.0, measurementUnit),
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            Text(
-                text = "Low ${FormatUtils.formatElevation(minElevFeet, measurementUnit)} • Peak ${FormatUtils.formatElevation(maxElevFeet, measurementUnit)}",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            Text(
-                text = FormatUtils.formatDistance(totalMiles, measurementUnit),
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-        }
-    }
+    SmoothTelemetryAreaChart(
+        normalizedPoints = series.normalizedPoints,
+        leftLabel = FormatUtils.formatDistance(0.0, measurementUnit),
+        centerLabel = "Low ${FormatUtils.formatElevation(minElevFeet, measurementUnit)} • Peak ${FormatUtils.formatElevation(maxElevFeet, measurementUnit)}",
+        rightLabel = FormatUtils.formatDistance(series.totalMiles, measurementUnit),
+        chartHeight = 118.dp,
+        strokeWidth = 2.6.dp,
+        verticalPadding = 10.dp,
+        horizontalPadding = 6.dp,
+        fillTopAlpha = 0.34f,
+        fillBottomAlpha = 0.03f,
+        peakIndex = series.peakIndex,
+        peakColor = MaterialTheme.colorScheme.primary,
+        modifier = Modifier.testTag("elevation_chart_canvas")
+    )
 }

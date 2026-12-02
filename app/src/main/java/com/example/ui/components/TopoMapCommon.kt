@@ -1,6 +1,7 @@
 package com.example.ui.components
 
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.IconButtonDefaults
@@ -20,6 +21,7 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -29,8 +31,10 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import com.example.data.remote.TopoTileLoader
+import com.example.data.repository.MapCameraState
 import com.example.data.repository.MapTileSpec
 import com.example.data.repository.WebMercatorUtils
+import com.example.domain.model.GeoPoint
 import com.example.ui.theme.Terracotta
 import com.example.ui.theme.TerracottaBright
 import com.example.ui.theme.TopoMapBadgeScrim
@@ -39,6 +43,95 @@ import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.pow
 import kotlin.math.roundToInt
+
+internal class TopoMapProjector(
+    private val zoomDouble: Double,
+    private val centerTileX: Double,
+    private val centerTileY: Double,
+    private val halfWidth: Float,
+    private val halfHeight: Float,
+    private val baseTilePx: Float
+) {
+    fun toUnrotatedOffset(pt: GeoPoint): Offset {
+        val px = halfWidth + ((WebMercatorUtils.lonToTileX(pt.lon, zoomDouble) - centerTileX) * baseTilePx).toFloat()
+        val py = halfHeight + ((WebMercatorUtils.latToTileY(pt.lat, zoomDouble) - centerTileY) * baseTilePx).toFloat()
+        return Offset(px, py)
+    }
+
+    companion object {
+        fun create(
+            centerLat: Double,
+            centerLon: Double,
+            zoom: Float,
+            viewportWidth: Float,
+            viewportHeight: Float,
+            baseTilePx: Float
+        ): TopoMapProjector {
+            val zoomDouble = zoom.toDouble()
+            return TopoMapProjector(
+                zoomDouble = zoomDouble,
+                centerTileX = WebMercatorUtils.lonToTileX(centerLon, zoomDouble),
+                centerTileY = WebMercatorUtils.latToTileY(centerLat, zoomDouble),
+                halfWidth = viewportWidth / 2f,
+                halfHeight = viewportHeight / 2f,
+                baseTilePx = baseTilePx
+            )
+        }
+    }
+}
+
+internal fun Modifier.topoMapTransformGestures(
+    baseTilePx: Float,
+    currentCamera: () -> MapCameraState,
+    onCameraChanged: (MapCameraState, Offset) -> Unit
+): Modifier = pointerInput(baseTilePx) {
+    detectTransformGestures { centroid, pan, gestureZoom, gestureRotation ->
+        val updated = WebMercatorUtils.applyPinchPanZoom(
+            current = currentCamera(),
+            viewportWidth = size.width.toFloat(),
+            viewportHeight = size.height.toFloat(),
+            centroidX = centroid.x,
+            centroidY = centroid.y,
+            panX = pan.x,
+            panY = pan.y,
+            gestureZoom = gestureZoom,
+            baseTilePx = baseTilePx,
+            gestureRotation = gestureRotation
+        )
+        onCameraChanged(updated, pan)
+    }
+}
+
+internal fun DrawScope.drawCasedPath(
+    path: Path,
+    coreColor: Color,
+    casingStroke: Stroke,
+    coreStroke: Stroke,
+    haloColor: Color? = null,
+    haloStroke: Stroke? = null,
+    casingAlpha: Float = 0.96f
+) {
+    if (haloColor != null && haloStroke != null) {
+        drawPath(path = path, color = haloColor, style = haloStroke)
+    }
+    drawPath(path = path, color = Color.White.copy(alpha = casingAlpha), style = casingStroke)
+    drawPath(path = path, color = coreColor, style = coreStroke)
+}
+
+internal fun DrawScope.drawPinMarker(
+    center: Offset,
+    fillColor: Color,
+    outerRadius: Float = 12f,
+    innerRadius: Float = 8f,
+    haloColor: Color? = null,
+    haloRadius: Float = 0f
+) {
+    if (haloColor != null && haloRadius > 0f) {
+        drawCircle(color = haloColor, radius = haloRadius, center = center)
+    }
+    drawCircle(color = Color.White, radius = outerRadius, center = center)
+    drawCircle(color = fillColor, radius = innerRadius, center = center)
+}
 
 class TopoTileOverlayState(
     val tileLoader: TopoTileLoader,

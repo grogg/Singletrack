@@ -1,10 +1,10 @@
 package com.example.ui.components
 
+import android.util.LruCache
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -17,22 +17,12 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Fullscreen
-import androidx.compose.material.icons.filled.FullscreenExit
-import androidx.compose.material.icons.filled.MyLocation
-import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.FilledIconButton
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -53,6 +43,7 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.input.pointer.pointerInput
@@ -61,7 +52,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.TextLayoutResult
-import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntSize
@@ -108,7 +98,7 @@ fun TrailRadarMap(
     val context = LocalContext.current
     val density = LocalDensity.current
     val tileLoader = remember(context) { TopoTileLoader(context) }
-    val textMeasurer: TextMeasurer = rememberTextMeasurer()
+    val textMeasurer = rememberTextMeasurer()
 
     val startLat = initialSelectedTrail?.centerLat ?: origin.lat
     val startLon = initialSelectedTrail?.centerLon ?: origin.lon
@@ -128,21 +118,12 @@ fun TrailRadarMap(
     }
 
     var canvasSize by remember { mutableStateOf(IntSize.Zero) }
-
     val latestTrails by rememberUpdatedState(trails)
     val baseTilePx = with(density) { 200.dp.toPx() }
     val isDark = isSystemInDarkTheme()
     val fallbackBg = if (isDark) TopoMapFallbackDark else TopoMapFallbackLight
     val contourColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.28f)
     val routeLabelStyle = MaterialTheme.typography.labelSmall
-
-    fun routeColor(difficulty: TrailDifficulty): Color = when (difficulty) {
-        TrailDifficulty.EASY -> DifficultyEasyColor
-        TrailDifficulty.INTERMEDIATE -> DifficultyIntermediateColor
-        TrailDifficulty.ADVANCED -> DifficultyAdvancedColor
-        TrailDifficulty.EXPERT -> DifficultyExpertColor
-        TrailDifficulty.UNRATED -> DifficultyUnratedColor
-    }
 
     val outerRing20Mi = remember(origin) {
         buildGeodesicCircle(origin.lat, origin.lon, GeoUtils.RADIUS_TWENTY_MILES)
@@ -174,7 +155,7 @@ fun TrailRadarMap(
         trails.filter { it.osmKey != selectedPin?.osmKey }
     }
     val labelLayoutCache = remember(routeLabelStyle) {
-        android.util.LruCache<String, TextLayoutResult>(64)
+        LruCache<String, TextLayoutResult>(64)
     }
 
     val containerShape = if (isFullScreen) RoundedCornerShape(0.dp) else RoundedCornerShape(22.dp)
@@ -195,27 +176,17 @@ fun TrailRadarMap(
                 .fillMaxSize()
                 .clipToBounds()
                 .onSizeChanged { canvasSize = it }
-                .pointerInput(Unit) {
-                    detectTransformGestures { centroid, pan, gestureZoom, gestureRotation ->
-                        val updated = WebMercatorUtils.applyPinchPanZoom(
-                            current = MapCameraState(centerLat, centerLon, zoom, rotationDegrees),
-                            viewportWidth = size.width.toFloat(),
-                            viewportHeight = size.height.toFloat(),
-                            centroidX = centroid.x,
-                            centroidY = centroid.y,
-                            panX = pan.x,
-                            panY = pan.y,
-                            gestureZoom = gestureZoom,
-                            baseTilePx = baseTilePx,
-                            gestureRotation = gestureRotation
-                        )
+                .topoMapTransformGestures(
+                    baseTilePx = baseTilePx,
+                    currentCamera = { MapCameraState(centerLat, centerLon, zoom, rotationDegrees) },
+                    onCameraChanged = { updated, _ ->
                         centerLat = updated.centerLat
                         centerLon = updated.centerLon
                         zoom = updated.zoom
                         rotationDegrees = updated.rotationDegrees
                     }
-                }
-                .pointerInput(Unit) {
+                )
+                .pointerInput(baseTilePx) {
                     detectTapGestures { tapOffset ->
                         val w = size.width.toFloat()
                         val h = size.height.toFloat()
@@ -227,50 +198,20 @@ fun TrailRadarMap(
                             rotationDegrees = rotationDegrees
                         )
                         val unrotatedTap = Offset(mappedTap.x, mappedTap.y)
-                        val currentZoom = zoom.toDouble()
-                        val cTileX = WebMercatorUtils.lonToTileX(centerLon, currentZoom)
-                        val cTileY = WebMercatorUtils.latToTileY(centerLat, currentZoom)
-
-                        fun toScreen(pt: GeoPoint): Offset {
-                            val px = w / 2f + ((WebMercatorUtils.lonToTileX(pt.lon, currentZoom) - cTileX) * baseTilePx).toFloat()
-                            val py = h / 2f + ((WebMercatorUtils.latToTileY(pt.lat, currentZoom) - cTileY) * baseTilePx).toFloat()
-                            return Offset(px, py)
-                        }
-
-                        var bestTrail: Trail? = null
-                        var bestDist = 42f
-
-                        for (trail in latestTrails) {
-                            val pinPos = toScreen(GeoPoint(trail.centerLat, trail.centerLon))
-                            val pinDist = hypot(unrotatedTap.x - pinPos.x, unrotatedTap.y - pinPos.y)
-                            if (pinDist < bestDist) {
-                                bestDist = pinDist
-                                bestTrail = trail
-                            }
-
-                            val segments = if (trail.routeSegments.isNotEmpty()) {
-                                trail.routeSegments
-                            } else if (trail.geometry.size >= 2) {
-                                listOf(trail.geometry)
-                            } else {
-                                emptyList()
-                            }
-
-                            for (seg in segments) {
-                                for (i in 0 until seg.lastIndex) {
-                                    val a = toScreen(seg[i])
-                                    val b = toScreen(seg[i + 1])
-                                    val segDist = pointToSegmentDistance(unrotatedTap, a, b)
-                                    if (segDist < bestDist) {
-                                        bestDist = segDist
-                                        bestTrail = trail
-                                    }
-                                }
-                            }
-                        }
-
-                        if (bestTrail != null) {
-                            selectedPinOsmKey = bestTrail.osmKey
+                        val projector = TopoMapProjector.create(
+                            centerLat = centerLat,
+                            centerLon = centerLon,
+                            zoom = zoom,
+                            viewportWidth = w,
+                            viewportHeight = h,
+                            baseTilePx = baseTilePx
+                        )
+                        findNearestTappedTrail(
+                            trails = latestTrails,
+                            unrotatedTap = unrotatedTap,
+                            projector = projector
+                        )?.let { hitTrail ->
+                            selectedPinOsmKey = hitTrail.osmKey
                         }
                     }
                 }
@@ -279,13 +220,14 @@ fun TrailRadarMap(
 
             val w = size.width
             val h = size.height
-            val cTileX = WebMercatorUtils.lonToTileX(centerLon, zoom.toDouble())
-            val cTileY = WebMercatorUtils.latToTileY(centerLat, zoom.toDouble())
-            fun toUnrotatedMap(pt: GeoPoint): Offset {
-                val px = w / 2f + ((WebMercatorUtils.lonToTileX(pt.lon, zoom.toDouble()) - cTileX) * baseTilePx).toFloat()
-                val py = h / 2f + ((WebMercatorUtils.latToTileY(pt.lat, zoom.toDouble()) - cTileY) * baseTilePx).toFloat()
-                return Offset(px, py)
-            }
+            val projector = TopoMapProjector.create(
+                centerLat = centerLat,
+                centerLon = centerLon,
+                zoom = zoom,
+                viewportWidth = w,
+                viewportHeight = h,
+                baseTilePx = baseTilePx
+            )
 
             rotate(degrees = rotationDegrees, pivot = Offset(w / 2f, h / 2f)) {
                 drawTopoTileBackdrop(
@@ -296,34 +238,32 @@ fun TrailRadarMap(
                     baseTilePx = baseTilePx
                 )
 
-                // 2. Geodesic 10-mile and 20-mile boundary circles
                 drawGeodesicRing(
                     points = innerRing10Mi,
-                    toScreen = ::toUnrotatedMap,
+                    projector = projector,
                     reusablePath = reusablePath,
                     color = PineDeep.copy(alpha = 0.55f),
                     stroke = ring10Stroke
                 )
                 drawGeodesicRing(
                     points = outerRing20Mi,
-                    toScreen = ::toUnrotatedMap,
+                    projector = projector,
                     reusablePath = reusablePath,
                     color = Terracotta.copy(alpha = 0.90f),
                     stroke = ring20Stroke
                 )
 
-                // 3. Draw unselected trail routes first, then highlight selected trail in bright orange on top
                 for (trail in unselectedTrails) {
                     drawTrailOverlay(
                         trail = trail,
-                        color = routeColor(trail.difficulty),
+                        color = trailDifficultyColor(trail.difficulty),
                         haloColor = SelectedTrailOrangeGlow,
                         isSelected = false,
                         reusablePath = reusablePath,
                         haloStroke = selectedHaloStroke,
                         casingStroke = unselectedCasingStroke,
                         coreStroke = unselectedCoreStroke,
-                        toScreen = ::toUnrotatedMap
+                        projector = projector
                     )
                 }
                 selectedPin?.let { selected ->
@@ -336,45 +276,34 @@ fun TrailRadarMap(
                         haloStroke = selectedHaloStroke,
                         casingStroke = selectedCasingStroke,
                         coreStroke = selectedCoreStroke,
-                        toScreen = ::toUnrotatedMap
+                        projector = projector
                     )
                 }
 
-                // 5. User origin GPS marker
-                val originOffset = toUnrotatedMap(GeoPoint(origin.lat, origin.lon))
-                drawCircle(color = Terracotta.copy(alpha = 0.24f), radius = 24f, center = originOffset)
-                drawCircle(color = Color.White, radius = 12f, center = originOffset)
-                drawCircle(color = Terracotta, radius = 8f, center = originOffset)
+                val originOffset = projector.toUnrotatedOffset(GeoPoint(origin.lat, origin.lon))
+                drawPinMarker(
+                    center = originOffset,
+                    fillColor = Terracotta,
+                    outerRadius = 12f,
+                    innerRadius = 8f,
+                    haloColor = Terracotta.copy(alpha = 0.24f),
+                    haloRadius = 24f
+                )
             }
 
             if (isDark) {
                 drawRect(color = Color.Black.copy(alpha = 0.20f))
             }
 
-            // 4. Draw upright trail name labels when zoomed in or in full-screen
             if (isFullScreen || zoom >= 12.0f) {
-                fun drawTrailLabel(trail: Trail, badgeAlpha: Float, borderColor: Color? = null) {
-                    val pos = mapToScreenOffset(
-                        unrotated = toUnrotatedMap(GeoPoint(trail.centerLat, trail.centerLon)),
-                        rotationDegrees = rotationDegrees
-                    )
-                    val labelText = trail.name.take(26)
-                    val measured = labelLayoutCache.get(labelText) ?: textMeasurer.measure(
-                        text = labelText,
-                        style = routeLabelStyle
-                    ).also { labelLayoutCache.put(labelText, it) }
-                    drawMapLabelBadge(
-                        measured = measured,
-                        anchor = pos,
-                        badgeAlpha = badgeAlpha,
-                        badgeColor = TopoMapBadgeScrim,
-                        borderColor = borderColor
-                    )
-                }
-
                 selectedPin?.let {
                     drawTrailLabel(
                         trail = it,
+                        projector = projector,
+                        rotationDegrees = rotationDegrees,
+                        labelLayoutCache = labelLayoutCache,
+                        textMeasurer = textMeasurer,
+                        routeLabelStyle = routeLabelStyle,
                         badgeAlpha = 0.96f,
                         borderColor = SelectedTrailOrange
                     )
@@ -382,19 +311,25 @@ fun TrailRadarMap(
                 if (zoom >= 12.2f) {
                     val maxUnselectedLabels = minOf(14, unselectedTrails.size)
                     for (i in 0 until maxUnselectedLabels) {
-                        drawTrailLabel(unselectedTrails[i], badgeAlpha = 0.76f)
+                        drawTrailLabel(
+                            trail = unselectedTrails[i],
+                            projector = projector,
+                            rotationDegrees = rotationDegrees,
+                            labelLayoutCache = labelLayoutCache,
+                            textMeasurer = textMeasurer,
+                            routeLabelStyle = routeLabelStyle,
+                            badgeAlpha = 0.76f
+                        )
                     }
                 }
             }
         }
 
-        // Floating Top & Bottom HUD respecting safeDrawing insets when full-screen
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .then(hudPaddingModifier)
         ) {
-            // Top-left summary & attribution
             Column(
                 modifier = Modifier
                     .align(Alignment.TopStart)
@@ -418,18 +353,9 @@ fun TrailRadarMap(
                     )
                 }
 
-                Text(
-                    text = "© OpenTopoMap • OSM",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.82f))
-                        .padding(horizontal = 7.dp, vertical = 3.dp)
-                )
+                MapAttributionBadge(backgroundAlpha = 0.82f)
             }
 
-            // Top-right Compass, Fullscreen, Zoom In, Zoom Out, Recenter controls
             Row(
                 modifier = Modifier
                     .align(Alignment.TopEnd)
@@ -442,157 +368,194 @@ fun TrailRadarMap(
                     onResetNorth = { rotationDegrees = 0f },
                     testTag = "map_compass_button"
                 )
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    if (onToggleFullScreen != null) {
-                        FilledIconButton(
-                            onClick = onToggleFullScreen,
-                            colors = IconButtonDefaults.filledIconButtonColors(
-                                containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.95f),
-                                contentColor = MaterialTheme.colorScheme.onPrimaryContainer
-                            ),
-                            modifier = Modifier
-                                .size(48.dp)
-                                .testTag(if (isFullScreen) "exit_fullscreen_map_button" else "expand_fullscreen_map_button")
-                        ) {
-                            Icon(
-                                imageVector = if (isFullScreen) {
-                                    Icons.Filled.FullscreenExit
-                                } else {
-                                    Icons.Filled.Fullscreen
-                                },
-                                contentDescription = if (isFullScreen) {
-                                    "Exit full screen map"
-                                } else {
-                                    "Expand map to full screen"
-                                }
-                            )
-                        }
-                    }
-                    FilledIconButton(
-                        onClick = { zoom = (zoom + 0.8f).coerceAtMost(17.5f) },
-                        colors = IconButtonDefaults.filledIconButtonColors(
-                            containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
-                            contentColor = MaterialTheme.colorScheme.onSurface
-                        ),
-                        modifier = Modifier
-                            .size(48.dp)
-                            .testTag("map_zoom_in_button")
-                    ) {
-                        Icon(Icons.Filled.Add, contentDescription = "Zoom in map")
-                    }
-                    FilledIconButton(
-                        onClick = { zoom = (zoom - 0.8f).coerceAtLeast(8.5f) },
-                        colors = IconButtonDefaults.filledIconButtonColors(
-                            containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
-                            contentColor = MaterialTheme.colorScheme.onSurface
-                        ),
-                        modifier = Modifier
-                            .size(48.dp)
-                            .testTag("map_zoom_out_button")
-                    ) {
-                        Icon(Icons.Filled.Remove, contentDescription = "Zoom out map")
-                    }
-                    FilledIconButton(
-                        onClick = {
-                            centerLat = startLat
-                            centerLon = startLon
-                            zoom = startZoom
-                            rotationDegrees = 0f
-                        },
-                        colors = IconButtonDefaults.filledIconButtonColors(
-                            containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
-                            contentColor = MaterialTheme.colorScheme.onSurface
-                        ),
-                        modifier = Modifier
-                            .size(48.dp)
-                            .testTag("map_recenter_button")
-                    ) {
-                        Icon(Icons.Filled.MyLocation, contentDescription = "Recenter map")
-                    }
-                }
+                MapZoomRecenterControlsColumn(
+                    isFullScreen = isFullScreen,
+                    onToggleFullScreen = onToggleFullScreen,
+                    fullScreenButtonTag = "expand_fullscreen_map_button",
+                    exitFullScreenButtonTag = "exit_fullscreen_map_button",
+                    expandContentDescription = "Expand map to full screen",
+                    exitContentDescription = "Exit full screen map",
+                    onZoomIn = { zoom = (zoom + 0.8f).coerceAtMost(17.5f) },
+                    zoomInTag = "map_zoom_in_button",
+                    zoomInContentDescription = "Zoom in map",
+                    onZoomOut = { zoom = (zoom - 0.8f).coerceAtLeast(8.5f) },
+                    zoomOutTag = "map_zoom_out_button",
+                    zoomOutContentDescription = "Zoom out map",
+                    onRecenter = {
+                        centerLat = startLat
+                        centerLon = startLon
+                        zoom = startZoom
+                        rotationDegrees = 0f
+                    },
+                    recenterTag = "map_recenter_button",
+                    recenterContentDescription = "Recenter map"
+                )
             }
 
-            // Bottom selected trail preview card
             selectedPin?.let { trail ->
-                Card(
+                SelectedTrailPreviewCard(
+                    trail = trail,
+                    measurementUnit = measurementUnit,
+                    onOpenTrailDetail = { onOpenTrailDetail(trail) },
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .fillMaxWidth()
                         .padding(12.dp)
-                        .testTag("selected_trail_preview_card"),
-                    shape = RoundedCornerShape(18.dp),
-                    border = BorderStroke(1.5.dp, SelectedTrailOrange.copy(alpha = 0.72f)),
-                    colors = CardDefaults.cardColors(
-                        containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.97f),
-                        contentColor = MaterialTheme.colorScheme.onSurface
-                    ),
-                    elevation = CardDefaults.cardElevation(defaultElevation = 4.dp)
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(14.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                DifficultyBadge(difficulty = trail.difficulty, showFullLabel = false)
-                                Text(
-                                    text = "${FormatUtils.formatDistance(trail.distanceFromUserMiles, measurementUnit)} ${trail.bearingCardinal}",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                            Spacer(modifier = Modifier.height(4.dp))
-                            Text(
-                                text = trail.name,
-                                style = MaterialTheme.typography.titleMedium,
-                                color = MaterialTheme.colorScheme.onSurface,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            val metaLine = buildString {
-                                append(trail.surface)
-                                trail.lengthMiles?.let {
-                                    append(" • ${FormatUtils.formatDistance(it, measurementUnit)} route")
-                                }
-                            }
-                            Text(
-                                text = metaLine,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        Spacer(modifier = Modifier.width(10.dp))
-                        Button(
-                            onClick = { onOpenTrailDetail(trail) },
-                            modifier = Modifier.testTag("radar_open_trail_button")
-                        ) {
-                            Text("Details")
-                        }
-                    }
-                }
+                )
             }
         }
     }
 }
 
-private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawGeodesicRing(
+@Composable
+private fun SelectedTrailPreviewCard(
+    trail: Trail,
+    measurementUnit: MeasurementUnit,
+    onOpenTrailDetail: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Card(
+        modifier = modifier.testTag("selected_trail_preview_card"),
+        shape = RoundedCornerShape(18.dp),
+        border = BorderStroke(1.5.dp, SelectedTrailOrange.copy(alpha = 0.72f)),
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.97f),
+            contentColor = MaterialTheme.colorScheme.onSurface
+        ),
+        elevation = CardDefaults.cardElevation(defaultElevation = 4.dp)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    DifficultyBadge(difficulty = trail.difficulty, showFullLabel = false)
+                    Text(
+                        text = "${FormatUtils.formatDistance(trail.distanceFromUserMiles, measurementUnit)} ${trail.bearingCardinal}",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = trail.name,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                val metaLine = buildString {
+                    append(trail.surface)
+                    trail.lengthMiles?.let {
+                        append(" • ${FormatUtils.formatDistance(it, measurementUnit)} route")
+                    }
+                }
+                Text(
+                    text = metaLine,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Spacer(modifier = Modifier.width(10.dp))
+            Button(
+                onClick = onOpenTrailDetail,
+                modifier = Modifier.testTag("radar_open_trail_button")
+            ) {
+                Text("Details")
+            }
+        }
+    }
+}
+
+private fun trailDifficultyColor(difficulty: TrailDifficulty): Color = when (difficulty) {
+    TrailDifficulty.EASY -> DifficultyEasyColor
+    TrailDifficulty.INTERMEDIATE -> DifficultyIntermediateColor
+    TrailDifficulty.ADVANCED -> DifficultyAdvancedColor
+    TrailDifficulty.EXPERT -> DifficultyExpertColor
+    TrailDifficulty.UNRATED -> DifficultyUnratedColor
+}
+
+private fun findNearestTappedTrail(
+    trails: List<Trail>,
+    unrotatedTap: Offset,
+    projector: TopoMapProjector
+): Trail? {
+    var bestTrail: Trail? = null
+    var bestDist = 42f
+
+    for (trail in trails) {
+        val pinPos = projector.toUnrotatedOffset(GeoPoint(trail.centerLat, trail.centerLon))
+        val pinDist = hypot(unrotatedTap.x - pinPos.x, unrotatedTap.y - pinPos.y)
+        if (pinDist < bestDist) {
+            bestDist = pinDist
+            bestTrail = trail
+        }
+
+        val segments = trail.routeSegments.ifEmpty {
+            if (trail.geometry.size >= 2) listOf(trail.geometry) else emptyList()
+        }
+        for (seg in segments) {
+            for (i in 0 until seg.lastIndex) {
+                val a = projector.toUnrotatedOffset(seg[i])
+                val b = projector.toUnrotatedOffset(seg[i + 1])
+                val segDist = pointToSegmentDistance(unrotatedTap, a, b)
+                if (segDist < bestDist) {
+                    bestDist = segDist
+                    bestTrail = trail
+                }
+            }
+        }
+    }
+    return bestTrail
+}
+
+private fun DrawScope.drawTrailLabel(
+    trail: Trail,
+    projector: TopoMapProjector,
+    rotationDegrees: Float,
+    labelLayoutCache: LruCache<String, TextLayoutResult>,
+    textMeasurer: androidx.compose.ui.text.TextMeasurer,
+    routeLabelStyle: androidx.compose.ui.text.TextStyle,
+    badgeAlpha: Float,
+    borderColor: Color? = null
+) {
+    val pos = mapToScreenOffset(
+        unrotated = projector.toUnrotatedOffset(GeoPoint(trail.centerLat, trail.centerLon)),
+        rotationDegrees = rotationDegrees
+    )
+    val labelText = trail.name.take(26)
+    val measured = labelLayoutCache.get(labelText) ?: textMeasurer.measure(
+        text = labelText,
+        style = routeLabelStyle
+    ).also { labelLayoutCache.put(labelText, it) }
+    drawMapLabelBadge(
+        measured = measured,
+        anchor = pos,
+        badgeAlpha = badgeAlpha,
+        badgeColor = TopoMapBadgeScrim,
+        borderColor = borderColor
+    )
+}
+
+private fun DrawScope.drawGeodesicRing(
     points: List<GeoPoint>,
-    toScreen: (GeoPoint) -> Offset,
+    projector: TopoMapProjector,
     reusablePath: Path,
     color: Color,
     stroke: Stroke
 ) {
     if (points.size < 2) return
     reusablePath.reset()
-    val first = toScreen(points.first())
+    val first = projector.toUnrotatedOffset(points.first())
     reusablePath.moveTo(first.x, first.y)
     for (i in 1 until points.size) {
-        val pt = toScreen(points[i])
+        val pt = projector.toUnrotatedOffset(points[i])
         reusablePath.lineTo(pt.x, pt.y)
     }
     reusablePath.close()
@@ -603,7 +566,7 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawGeodesicRing(
     )
 }
 
-private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawTrailOverlay(
+private fun DrawScope.drawTrailOverlay(
     trail: Trail,
     color: Color,
     haloColor: Color,
@@ -612,60 +575,41 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawTrailOverlay(
     haloStroke: Stroke,
     casingStroke: Stroke,
     coreStroke: Stroke,
-    toScreen: (GeoPoint) -> Offset
+    projector: TopoMapProjector
 ) {
-    val segments = if (trail.routeSegments.isNotEmpty()) {
-        trail.routeSegments
-    } else if (trail.geometry.size >= 2) {
-        listOf(trail.geometry)
-    } else {
-        emptyList()
+    val segments = trail.routeSegments.ifEmpty {
+        if (trail.geometry.size >= 2) listOf(trail.geometry) else emptyList()
     }
 
     for (segment in segments) {
         if (segment.size < 2) continue
         reusablePath.reset()
-        val first = toScreen(segment.first())
+        val first = projector.toUnrotatedOffset(segment.first())
         reusablePath.moveTo(first.x, first.y)
         for (i in 1 until segment.size) {
-            val pt = toScreen(segment[i])
+            val pt = projector.toUnrotatedOffset(segment[i])
             reusablePath.lineTo(pt.x, pt.y)
         }
 
-        if (isSelected) {
-            drawPath(
-                path = reusablePath,
-                color = haloColor.copy(alpha = 0.50f),
-                style = haloStroke
-            )
-        }
-
-        drawPath(
+        drawCasedPath(
             path = reusablePath,
-            color = Color.White.copy(alpha = if (isSelected) 0.96f else 0.82f),
-            style = casingStroke
-        )
-
-        drawPath(
-            path = reusablePath,
-            color = color,
-            style = coreStroke
+            coreColor = color,
+            casingStroke = casingStroke,
+            coreStroke = coreStroke,
+            haloColor = if (isSelected) haloColor.copy(alpha = 0.50f) else null,
+            haloStroke = if (isSelected) haloStroke else null,
+            casingAlpha = if (isSelected) 0.96f else 0.82f
         )
     }
 
-    val pinOffset = toScreen(GeoPoint(trail.centerLat, trail.centerLon))
-    if (isSelected) {
-        drawCircle(color = haloColor.copy(alpha = 0.42f), radius = 24f, center = pinOffset)
-    }
-    drawCircle(
-        color = Color.White,
-        radius = if (isSelected) 13f else 7.5f,
-        center = pinOffset
-    )
-    drawCircle(
-        color = color,
-        radius = if (isSelected) 9.5f else 5f,
-        center = pinOffset
+    val pinOffset = projector.toUnrotatedOffset(GeoPoint(trail.centerLat, trail.centerLon))
+    drawPinMarker(
+        center = pinOffset,
+        fillColor = color,
+        outerRadius = if (isSelected) 13f else 7.5f,
+        innerRadius = if (isSelected) 9.5f else 5f,
+        haloColor = if (isSelected) haloColor.copy(alpha = 0.42f) else null,
+        haloRadius = if (isSelected) 24f else 0f
     )
 }
 
@@ -678,7 +622,7 @@ private fun buildGeodesicCircle(
     val angularDist = radiusMiles / GeoUtils.EARTH_RADIUS_MILES
     val lat1 = Math.toRadians(centerLat)
     val lon1 = Math.toRadians(centerLon)
-    return (0 until segments).map { i ->
+    return List(segments) { i ->
         val bearing = 2.0 * PI * i / segments
         val lat2 = asin(
             sin(lat1) * cos(angularDist) +
