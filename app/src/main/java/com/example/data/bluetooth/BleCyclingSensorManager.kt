@@ -7,6 +7,7 @@ import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothGatt
 import android.bluetooth.BluetoothGattCallback
 import android.bluetooth.BluetoothGattCharacteristic
+import android.bluetooth.BluetoothGattConnectionSettings
 import android.bluetooth.BluetoothGattDescriptor
 import android.bluetooth.BluetoothManager
 import android.bluetooth.BluetoothProfile
@@ -508,7 +509,17 @@ class BleCyclingSensorManager(private val context: Context) {
         updateConnectionState(kind, BleConnectionStatus.CONNECTING, "Connecting to $name…")
 
         try {
-            val gatt = device.connectGatt(context, false, createGattCallback(kind), BluetoothDevice.TRANSPORT_LE)
+            val callback = createGattCallback(kind)
+            val gatt = if (Build.VERSION.SDK_INT >= 37) {
+                val settings = BluetoothGattConnectionSettings.Builder()
+                    .setTransport(BluetoothDevice.TRANSPORT_LE)
+                    .setAutoConnectEnabled(false)
+                    .build()
+                device.connectGatt(settings, context.mainExecutor, callback)
+            } else {
+                @Suppress("DEPRECATION")
+                device.connectGatt(context, false, callback, BluetoothDevice.TRANSPORT_LE)
+            }
             setActiveGatt(kind, gatt)
             startStaleWatchdog(kind)
         } catch (_: SecurityException) {
