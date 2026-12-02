@@ -12,8 +12,8 @@ android {
     applicationId = "com.joshuaglenlee.singletrackmtb"
     minSdk = 26
     targetSdk = 36
-    versionCode = 4
-    versionName = "4.0"
+    versionCode = 5
+    versionName = "5.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
@@ -122,4 +122,8 @@ dependencies {
   // debugImplementation(libs.androidx.compose.ui.tooling) // Unused
   "ksp"(libs.androidx.room.compiler)
   "ksp"(libs.moshi.kotlin.codegen)
+  constraints {
+    implementation("androidx.fragment:fragment:1.9.1") {
+      because("Update outdated fragment SDK version") }
+  }
 }
