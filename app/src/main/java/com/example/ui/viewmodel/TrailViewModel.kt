@@ -1253,9 +1253,12 @@ class TrailViewModel(application: Application) : AndroidViewModel(application) {
             if (willAutoHealthConnect) {
                 syncRideToHealthConnect(ride)
             } else {
-                _uiState.update {
-                    it.copy(snackbarMessage = "Ride saved! Connect Health Connect to sync with Google Fit.")
+                val msg = if (state.healthConnectStatus.permissionsGranted) {
+                    "Ride saved!"
+                } else {
+                    "Ride saved! Connect Health Connect to sync with Google Fit."
                 }
+                _uiState.update { it.copy(snackbarMessage = msg) }
             }
         }
     }

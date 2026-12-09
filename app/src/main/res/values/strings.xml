@@ -43,4 +43,5 @@
     <string name="car_location_unavailable_message">Waiting for GPS fix. Check location services or browse saved Offline Regions.</string>
     <string name="car_offline_region_error_message">Unable to load trails for this offline region. Tap Retry to try again.</string>
     <string name="car_navigation_unavailable_toast">No compatible car navigation app found for turn-by-turn directions.</string>
+    <string name="car_selected_trail_hint">Centered on map • Tap again for details</string>
 </resources>

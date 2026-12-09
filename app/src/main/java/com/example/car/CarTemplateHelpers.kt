@@ -10,6 +10,7 @@ import androidx.car.app.ScreenManager
 import androidx.car.app.constraints.ConstraintManager
 import androidx.car.app.model.Action
 import androidx.car.app.model.CarColor
+import androidx.car.app.model.CarIcon
 import androidx.car.app.model.CarLocation
 import androidx.car.app.model.Distance
 import androidx.car.app.model.DistanceSpan
@@ -22,6 +23,7 @@ import androidx.car.app.model.PaneTemplate
 import androidx.car.app.model.Place
 import androidx.car.app.model.PlaceMarker
 import androidx.car.app.model.Row
+import androidx.core.graphics.drawable.IconCompat
 import androidx.core.net.toUri
 import com.example.R
 import com.example.domain.model.MeasurementUnit
@@ -34,11 +36,19 @@ internal object CarTemplateHelpers {
     private fun supportsHeaderApi(carContext: CarContext): Boolean =
         runCatching { carContext.carAppApiLevel >= 5 }.getOrDefault(true)
 
-    fun buildCompatHeader(title: CharSequence, startHeaderAction: Action): Header =
-        Header.Builder()
-            .setTitle(title)
-            .setStartHeaderAction(startHeaderAction)
-            .build()
+    fun buildCompatHeader(
+        title: CharSequence,
+        startHeaderAction: Action,
+        endAction: Action? = null
+    ): Header = Header.Builder()
+        .setTitle(title)
+        .setStartHeaderAction(startHeaderAction)
+        .apply {
+            if (endAction != null) {
+                addEndHeaderAction(endAction)
+            }
+        }
+        .build()
 
     fun MessageTemplate.Builder.setCompatHeader(
         carContext: CarContext,
@@ -58,10 +68,11 @@ internal object CarTemplateHelpers {
     fun ListTemplate.Builder.setCompatHeader(
         carContext: CarContext,
         title: CharSequence,
-        startHeaderAction: Action
+        startHeaderAction: Action,
+        endAction: Action? = null
     ): ListTemplate.Builder = apply {
         if (supportsHeaderApi(carContext)) {
-            setHeader(buildCompatHeader(title, startHeaderAction))
+            setHeader(buildCompatHeader(title, startHeaderAction, endAction))
         } else {
             @Suppress("DEPRECATION")
             setTitle(title)
@@ -109,6 +120,55 @@ internal object CarTemplateHelpers {
             carContext.getCarService(ConstraintManager::class.java)
                 .getContentLimit(contentLimitType)
         }.getOrDefault(DEFAULT_LIST_LIMIT).coerceIn(1, MAX_SAFE_LIST_LIMIT)
+    }
+
+    fun buildTrailMapListItemList(
+        carContext: CarContext,
+        trails: List<Trail>,
+        selectedTrailKey: String?,
+        unit: MeasurementUnit,
+        emptyMessage: String,
+        onTrailClicked: (Trail) -> Unit
+    ): ItemList {
+        val builder = ItemList.Builder()
+        val validTrails = trails.filter { isValidCoordinate(it.centerLat, it.centerLon) }
+        if (validTrails.isEmpty()) {
+            builder.setNoItemsMessage(emptyMessage.ifBlank { "No trails found." })
+            return builder.build()
+        }
+
+        val maxItems = resolveContentLimit(carContext, ConstraintManager.CONTENT_LIMIT_TYPE_LIST)
+        val pinCompat = IconCompat.createWithResource(carContext, R.drawable.ic_car_trail_pin)
+        val selectedHint = carContext.getString(R.string.car_selected_trail_hint)
+
+        validTrails.take(maxItems).forEach { trail ->
+            val trailTitle = trail.name.trim().ifBlank { "MTB Trail" }
+            val isSelected = trail.osmKey == selectedTrailKey
+            val distanceLine = buildDistanceSummaryLine(trail, unit)
+            val tintColor = if (isSelected) CarColor.PRIMARY else difficultyCarColor(trail.difficulty)
+            val rowIcon = CarIcon.Builder(pinCompat)
+                .setTint(tintColor)
+                .build()
+
+            val rowBuilder = Row.Builder()
+                .setTitle(trailTitle)
+                .setImage(rowIcon, Row.IMAGE_TYPE_ICON)
+                .addText(distanceLine)
+                .setOnClickListener { onTrailClicked(trail) }
+
+            if (isSelected) {
+                rowBuilder.addText(selectedHint)
+                rowBuilder.setBrowsable(true)
+            } else {
+                val secondaryDetails = buildSecondaryDetailLine(trail, unit)
+                if (secondaryDetails.isNotBlank()) {
+                    rowBuilder.addText(secondaryDetails)
+                }
+            }
+
+            builder.addItem(rowBuilder.build())
+        }
+        return builder.build()
     }
 
     fun buildTrailPlaceItemList(

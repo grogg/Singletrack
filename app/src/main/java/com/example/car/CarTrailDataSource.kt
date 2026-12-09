@@ -18,6 +18,7 @@ import com.example.data.location.RideRecordingNotificationBus
 import com.example.data.repository.GeoUtils
 import com.example.data.repository.RideRepository
 import com.example.data.repository.TrailRepository
+import com.example.domain.model.GeoPoint
 import com.example.domain.model.MeasurementUnit
 import com.example.domain.model.OfflineRegion
 import com.example.domain.model.RecordedRide
@@ -49,6 +50,7 @@ interface CarTrailDataSource {
     suspend fun loadOfflineRegions(): List<OfflineRegion>
     suspend fun loadOfflineRegionTrails(region: OfflineRegion): CarTrailFeed
     suspend fun loadRecentRides(): List<RecordedRide>
+    suspend fun loadTrailGeometry(trail: Trail): List<GeoPoint> = trail.geometry
     fun currentMeasurementUnit(): MeasurementUnit
     fun activeRideSnapshot(): RideNotificationSnapshot?
     fun hasLocationPermission(): Boolean
@@ -181,6 +183,10 @@ class DefaultCarTrailDataSource(
 
     override suspend fun loadRecentRides(): List<RecordedRide> {
         return rideRepository.observeRecordedRides().first()
+    }
+
+    override suspend fun loadTrailGeometry(trail: Trail): List<GeoPoint> {
+        return trailRepository.fetchTrailGeometry(trail)
     }
 
     override fun currentMeasurementUnit(): MeasurementUnit = preferences.measurementUnit

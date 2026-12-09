@@ -1,8 +1,10 @@
 package com.example.data.remote
 
 import android.content.Context
+import android.graphics.Bitmap
 import android.util.LruCache
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import coil3.memory.MemoryCache
 import coil3.request.ImageRequest
@@ -27,6 +29,10 @@ class TopoTileLoader(context: Context) {
         val bitmap = runCatching { entry.image.toBitmap().asImageBitmap() }.getOrNull() ?: return null
         sharedBitmapCache.put(key, bitmap)
         return bitmap
+    }
+
+    fun getCachedAndroidBitmap(z: Int, x: Int, y: Int): Bitmap? {
+        return runCatching { getCachedTile(z, x, y)?.asAndroidBitmap() }.getOrNull()
     }
 
     fun shouldFetch(z: Int, x: Int, y: Int): Boolean {
@@ -91,6 +97,10 @@ class TopoTileLoader(context: Context) {
         } finally {
             sharedInFlight.remove(key)
         }
+    }
+
+    suspend fun loadTileAndroidBitmap(z: Int, x: Int, y: Int): Bitmap? {
+        return runCatching { loadTile(z, x, y)?.asAndroidBitmap() }.getOrNull()
     }
 
     private fun tileKey(z: Int, x: Int, y: Int): String = "tile_${z}_${x}_${y}"

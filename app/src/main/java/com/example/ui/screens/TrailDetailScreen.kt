@@ -295,7 +295,9 @@ fun TrailDetailScreen(
                             type = "text/plain"
                             putExtra(Intent.EXTRA_TEXT, shareText)
                         }
-                        context.startActivity(Intent.createChooser(sendIntent, "Share MTB Trail"))
+                        runCatching {
+                            context.startActivity(Intent.createChooser(sendIntent, "Share MTB Trail"))
+                        }
                     },
                     modifier = Modifier
                         .weight(1f)

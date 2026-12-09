@@ -5,12 +5,16 @@ import android.app.Application
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Rect
 import android.location.Location
 import android.location.LocationManager
 import android.os.Build
 import androidx.car.app.CarContext
 import androidx.car.app.OnDoneCallback
 import androidx.car.app.ScreenManager
+import androidx.car.app.SurfaceContainer
 import androidx.car.app.model.ListTemplate
 import androidx.car.app.model.MessageTemplate
 import androidx.car.app.model.PaneTemplate
@@ -18,6 +22,7 @@ import androidx.car.app.model.PlaceListMapTemplate
 import androidx.car.app.model.Row
 import androidx.car.app.model.Template
 import androidx.car.app.model.TemplateWrapper
+import androidx.car.app.navigation.model.MapWithContentTemplate
 import androidx.car.app.serialization.Bundleable
 import androidx.car.app.serialization.Bundler
 import androidx.car.app.testing.ScreenController
@@ -33,9 +38,11 @@ import com.example.car.CarRideDetailScreen
 import com.example.car.CarTrailDataSource
 import com.example.car.CarTrailDetailScreen
 import com.example.car.CarTrailFeed
+import com.example.car.CarTrailMapSurfaceRenderer
 import com.example.car.DefaultCarTrailDataSource
 import com.example.car.SingletrackCarAppService
 import com.example.car.SingletrackCarSession
+import com.example.data.repository.WebMercatorUtils
 import com.example.data.local.AppPreferences
 import com.example.data.local.CachedTrailEntity
 import com.example.data.local.OfflineRegionEntity
@@ -105,6 +112,7 @@ class SingletrackCarAppRobolectricTest {
 
         val requestedPermissions = pkgInfo.requestedPermissions?.toSet().orEmpty()
         assertTrue(requestedPermissions.contains("androidx.car.app.MAP_TEMPLATES"))
+        assertTrue(requestedPermissions.contains("androidx.car.app.ACCESS_SURFACE"))
 
         val appMetaData = pkgInfo.applicationInfo?.metaData
         assertNotNull(appMetaData)
@@ -146,15 +154,25 @@ class SingletrackCarAppRobolectricTest {
     }
 
     @Test
-    fun `session creates nearby trails screen and renders PlaceListMapTemplate`() {
+    fun `session creates nearby trails screen and renders MapWithContentTemplate`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val testCarContext = TestCarContext.createCarContext(context)
+        val trailWithOutline = sampleTrailWithGeometry(
+            key = "way/1",
+            name = "Amasa Back",
+            difficulty = TrailDifficulty.ADVANCED,
+            points = listOf(
+                GeoPoint(38.5450, -109.5900),
+                GeoPoint(38.5520, -109.5820),
+                GeoPoint(38.5600, -109.5750)
+            )
+        )
         val fakeDataSource = FakeCarTrailDataSource(
             nearbyFeed = CarTrailFeed.Loaded(
                 originLabel = "Moab, UT",
                 originLat = 38.5733,
                 originLon = -109.5498,
-                trails = listOf(sampleTrail("way/1", "Amasa Back", TrailDifficulty.ADVANCED)),
+                trails = listOf(trailWithOutline),
                 isFromOfflineCache = false,
                 hasLiveLocation = true
             ),
@@ -173,14 +191,24 @@ class SingletrackCarAppRobolectricTest {
         Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
 
         val template = topScreen.onGetTemplate()
-        assertTrue("Expected PlaceListMapTemplate, got ${template::class.simpleName}", template is PlaceListMapTemplate)
-        val mapTemplate = template as PlaceListMapTemplate
-        assertEquals("Moab, UT", mapTemplate.title?.toString())
-        assertFalse(mapTemplate.isLoading)
-        assertTrue(mapTemplate.isCurrentLocationEnabled)
-        assertEquals(1, mapTemplate.itemList?.items?.size)
-        val row = mapTemplate.itemList?.items?.first() as Row
+        assertTrue(
+            "Expected MapWithContentTemplate, got ${template::class.simpleName}",
+            template is MapWithContentTemplate
+        )
+        val mapTemplate = template as MapWithContentTemplate
+        assertNotNull(mapTemplate.mapController)
+        assertNotNull(mapTemplate.actionStrip)
+        val contentList = mapTemplate.contentTemplate as ListTemplate
+        assertEquals("Moab, UT", contentList.header?.title?.toString())
+        assertFalse(contentList.isLoading)
+        assertEquals(1, contentList.singleList?.items?.size)
+        val row = contentList.singleList?.items?.first() as Row
         assertEquals("Amasa Back", row.title?.toString())
+        assertTrue(
+            row.texts.any {
+                it.toString() == context.getString(R.string.car_selected_trail_hint)
+            }
+        )
         assertBundlerRoundTrip(mapTemplate)
     }
 
@@ -397,7 +425,7 @@ class SingletrackCarAppRobolectricTest {
             accuracy = 12f
             time = System.currentTimeMillis()
         }
-        Shadows.shadowOf(locationManager).setLastKnownLocation(LocationManager.GPS_PROVIDER, gpsFix)
+        Shadows.shadowOf(locationManager).simulateLocation(gpsFix)
 
         val result = LocationProvider(app).getBestLastKnownLocation(resolveLabel = false, fusedTimeoutMs = 50L)
         assertTrue("Expected Success from LocationManager fallback, got $result", result is DeviceLocationResult.Success)
@@ -437,7 +465,7 @@ class SingletrackCarAppRobolectricTest {
     }
 
     @Test
-    fun `blank names and NaN distances do not crash PlaceListMapTemplate or Bundler`() {
+    fun `blank names and NaN distances do not crash MapWithContentTemplate or Bundler`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val testCarContext = TestCarContext.createCarContext(context)
         val badTrail = sampleTrail("way/bad", "   ", TrailDifficulty.UNRATED).copy(
@@ -461,9 +489,9 @@ class SingletrackCarAppRobolectricTest {
         ScreenController(screen).moveToState(Lifecycle.State.RESUMED)
         Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
 
-        val template = screen.onGetTemplate() as PlaceListMapTemplate
-        assertTrue(template.isCurrentLocationEnabled)
-        assertEquals("MTB Trail", (template.itemList?.items?.first() as Row).title?.toString())
+        val template = screen.onGetTemplate() as MapWithContentTemplate
+        val contentList = template.contentTemplate as ListTemplate
+        assertEquals("MTB Trail", (contentList.singleList?.items?.first() as Row).title?.toString())
         assertBundlerRoundTrip(template)
     }
 
@@ -494,9 +522,10 @@ class SingletrackCarAppRobolectricTest {
         ScreenController(screen).moveToState(Lifecycle.State.RESUMED)
         Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
 
-        val initialTemplate = screen.onGetTemplate() as PlaceListMapTemplate
-        assertEquals("Moab, UT", initialTemplate.title?.toString())
-        assertEquals(3, initialTemplate.itemList?.items?.size)
+        val initialTemplate = screen.onGetTemplate() as MapWithContentTemplate
+        val initialList = initialTemplate.contentTemplate as ListTemplate
+        assertEquals("Moab, UT", initialList.header?.title?.toString())
+        assertEquals(3, initialList.singleList?.items?.size)
 
         val filterAction = initialTemplate.actionStrip?.actions?.firstOrNull {
             it.title?.toString() == context.getString(R.string.car_action_difficulty)
@@ -513,7 +542,10 @@ class SingletrackCarAppRobolectricTest {
         Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
 
         val pushedScreen = screenManager.top
-        assertTrue("Expected CarDifficultyFilterScreen, got ${pushedScreen::class.simpleName}", pushedScreen is com.example.car.CarDifficultyFilterScreen)
+        assertTrue(
+            "Expected CarDifficultyFilterScreen, got ${pushedScreen::class.simpleName}",
+            pushedScreen is com.example.car.CarDifficultyFilterScreen
+        )
         ScreenController(pushedScreen).moveToState(Lifecycle.State.RESUMED)
         Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
         val filterTemplate = pushedScreen.onGetTemplate() as ListTemplate
@@ -533,10 +565,12 @@ class SingletrackCarAppRobolectricTest {
         Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
 
         assertTrue(screenManager.top is CarNearbyTrailsScreen)
-        val filteredTemplate = screen.onGetTemplate() as PlaceListMapTemplate
-        assertEquals("Moab, UT • Intermediate", filteredTemplate.title?.toString())
-        assertEquals(1, filteredTemplate.itemList?.items?.size)
-        assertEquals("Klonzo Loop", (filteredTemplate.itemList?.items?.first() as Row).title?.toString())
+        val filteredTemplate = screen.onGetTemplate() as MapWithContentTemplate
+        val filteredList = filteredTemplate.contentTemplate as ListTemplate
+        assertEquals("Moab, UT • Intermediate", filteredList.header?.title?.toString())
+        assertEquals(1, filteredList.singleList?.items?.size)
+        assertEquals("Klonzo Loop", (filteredList.singleList?.items?.first() as Row).title?.toString())
+        assertEquals("way/20", screen.currentSelectedTrailKey())
         assertTrue(
             filteredTemplate.actionStrip?.actions?.any {
                 it.title?.toString() == "Intermediate"
@@ -546,20 +580,185 @@ class SingletrackCarAppRobolectricTest {
 
         // Filtering to Expert (0 trails) shows empty-filter guidance
         screen.setDifficultyFilter(TrailDifficulty.EXPERT)
-        val emptyFilteredTemplate = screen.onGetTemplate() as PlaceListMapTemplate
-        assertEquals("Moab, UT • Expert", emptyFilteredTemplate.title?.toString())
-        assertEquals(0, emptyFilteredTemplate.itemList?.items?.size)
+        val emptyFilteredTemplate = screen.onGetTemplate() as MapWithContentTemplate
+        val emptyFilteredList = emptyFilteredTemplate.contentTemplate as ListTemplate
+        assertEquals("Moab, UT • Expert", emptyFilteredList.header?.title?.toString())
+        assertEquals(0, emptyFilteredList.singleList?.items?.size)
         assertEquals(
             context.getString(R.string.car_empty_filtered_trails, "Expert"),
-            emptyFilteredTemplate.itemList?.noItemsMessage?.toString()
+            emptyFilteredList.singleList?.noItemsMessage?.toString()
         )
         assertBundlerRoundTrip(emptyFilteredTemplate)
 
         // Resetting back to All Difficulties restores all 3 trails
         screen.setDifficultyFilter(null)
-        val resetTemplate = screen.onGetTemplate() as PlaceListMapTemplate
-        assertEquals("Moab, UT", resetTemplate.title?.toString())
-        assertEquals(3, resetTemplate.itemList?.items?.size)
+        val resetTemplate = screen.onGetTemplate() as MapWithContentTemplate
+        val resetList = resetTemplate.contentTemplate as ListTemplate
+        assertEquals("Moab, UT", resetList.header?.title?.toString())
+        assertEquals(3, resetList.singleList?.items?.size)
+    }
+
+    @Test
+    fun `selecting trail centers its outline to the right of left trail list and second tap opens detail`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val testCarContext = TestCarContext.createCarContext(context)
+        val firstTrail = sampleTrailWithGeometry(
+            key = "way/100",
+            name = "Slickrock Practice",
+            difficulty = TrailDifficulty.EASY,
+            points = listOf(
+                GeoPoint(38.5720, -109.5200),
+                GeoPoint(38.5780, -109.5120)
+            )
+        )
+        val secondTrail = sampleTrailWithGeometry(
+            key = "way/200",
+            name = "Porcupine Rim",
+            difficulty = TrailDifficulty.ADVANCED,
+            points = listOf(
+                GeoPoint(38.6100, -109.4400),
+                GeoPoint(38.6300, -109.4100)
+            )
+        )
+
+        val renderer = CarTrailMapSurfaceRenderer(context = context, isDarkMode = false)
+        // Host landscape surface (1280x720) with left list panel occupying x = 0..500
+        val surfaceWidth = 1280
+        val surfaceHeight = 720
+        val rightVisibleArea = Rect(520, 72, 1256, 688)
+        renderer.onSurfaceAvailable(SurfaceContainer(null, surfaceWidth, surfaceHeight, 160))
+        renderer.onVisibleAreaChanged(rightVisibleArea)
+
+        val screen = CarNearbyTrailsScreen(
+            testCarContext,
+            FakeCarTrailDataSource(
+                nearbyFeed = CarTrailFeed.Loaded(
+                    originLabel = "Moab, UT",
+                    originLat = 38.5733,
+                    originLon = -109.5498,
+                    trails = listOf(firstTrail, secondTrail),
+                    isFromOfflineCache = false,
+                    hasLiveLocation = true
+                ),
+                locationPermissionGranted = true
+            ),
+            mapSurfaceRenderer = renderer
+        )
+        val screenManager = testCarContext.getCarService(ScreenManager::class.java)
+        screenManager.push(screen)
+        ScreenController(screen).moveToState(Lifecycle.State.RESUMED)
+        Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+
+        // Initially trail #1 is selected and centered in rightVisibleArea (centerX = 888, centerY = 380)
+        assertEquals("way/100", screen.currentSelectedTrailKey())
+        val cam1 = renderer.currentCameraState()
+        assertEquals(38.5750, cam1.centerLat, 0.001)
+        assertEquals(-109.5160, cam1.centerLon, 0.001)
+
+        val template1 = screen.onGetTemplate() as MapWithContentTemplate
+        val rows1 = (template1.contentTemplate as ListTemplate).singleList?.items.orEmpty().map { it as Row }
+        assertEquals(2, rows1.size)
+
+        // Tap unselected trail #2 -> selects & centers trail #2 without pushing detail yet
+        rows1[1].onClickDelegate?.sendClick(
+            object : OnDoneCallback {
+                override fun onSuccess(response: Bundleable?) = Unit
+                override fun onFailure(response: Bundleable) = Unit
+            }
+        )
+        Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+
+        assertTrue(screenManager.top is CarNearbyTrailsScreen)
+        assertEquals("way/200", screen.currentSelectedTrailKey())
+
+        val cam2 = renderer.currentCameraState()
+        assertEquals(38.6200, cam2.centerLat, 0.002)
+        assertEquals(-109.4250, cam2.centerLon, 0.002)
+
+        // Verify projected midpoint of selected trail #2 maps right to rightVisibleArea's center
+        val viewport = renderer.currentRightViewport(surfaceWidth, surfaceHeight)
+        assertEquals(rightVisibleArea, viewport)
+        val baseTilePx = 256f
+        val z = cam2.zoom.toDouble()
+        val cTileX = WebMercatorUtils.lonToTileX(cam2.centerLon, z)
+        val cTileY = WebMercatorUtils.latToTileY(cam2.centerLat, z)
+        val projectedStartX = CarTrailMapSurfaceRenderer.projectLon(
+            secondTrail.routeSegments.first()[0].lon,
+            z,
+            cTileX,
+            viewport.exactCenterX(),
+            baseTilePx
+        )
+        val projectedEndX = CarTrailMapSurfaceRenderer.projectLon(
+            secondTrail.routeSegments.first()[1].lon,
+            z,
+            cTileX,
+            viewport.exactCenterX(),
+            baseTilePx
+        )
+        val projectedStartY = CarTrailMapSurfaceRenderer.projectLat(
+            secondTrail.routeSegments.first()[0].lat,
+            z,
+            cTileY,
+            viewport.exactCenterY(),
+            baseTilePx
+        )
+        val projectedEndY = CarTrailMapSurfaceRenderer.projectLat(
+            secondTrail.routeSegments.first()[1].lat,
+            z,
+            cTileY,
+            viewport.exactCenterY(),
+            baseTilePx
+        )
+        val projectedCenterX = (projectedStartX + projectedEndX) / 2f
+        val projectedCenterY = (projectedStartY + projectedEndY) / 2f
+        assertEquals(rightVisibleArea.exactCenterX(), projectedCenterX, 1.5f)
+        assertEquals(rightVisibleArea.exactCenterY(), projectedCenterY, 1.5f)
+        assertTrue("Selected trail must render right of left list panel", projectedStartX > rightVisibleArea.left)
+
+        // Render frame to a bitmap Canvas and verify ShadowCanvas drew trail outline paths & label text
+        val bmp = Bitmap.createBitmap(surfaceWidth, surfaceHeight, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bmp)
+        renderer.drawFrame(canvas, surfaceWidth, surfaceHeight, 160)
+        val shadowCanvas = Shadows.shadowOf(canvas)
+        assertTrue("Expected trail outline paths drawn on surface canvas", shadowCanvas.pathPaintHistoryCount >= 3)
+        assertTrue("Expected selected trail name drawn on surface canvas", shadowCanvas.textHistoryCount >= 1)
+        bmp.recycle()
+
+        // Verify direct hit-testing on map selects a trail outline
+        val hit = renderer.findHitTrail(
+            x = projectedCenterX,
+            y = projectedCenterY,
+            viewport = viewport,
+            baseTilePx = baseTilePx,
+            hitThresholdPx = 28f
+        )
+        assertEquals("way/200", hit?.osmKey)
+
+        // Tap selected trail #2 again -> pushes CarTrailDetailScreen
+        val template2 = screen.onGetTemplate() as MapWithContentTemplate
+        val rows2 = (template2.contentTemplate as ListTemplate).singleList?.items.orEmpty().map { it as Row }
+        rows2[1].onClickDelegate?.sendClick(
+            object : OnDoneCallback {
+                override fun onSuccess(response: Bundleable?) = Unit
+                override fun onFailure(response: Bundleable) = Unit
+            }
+        )
+        Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+        assertTrue(screenManager.top is CarTrailDetailScreen)
+        renderer.release()
+    }
+
+    @Test
+    fun `right viewport fallback reserves left trail list area when host has not inset visibleArea`() {
+        val reserved = CarTrailMapSurfaceRenderer.computeRightSideViewport(
+            surfaceWidth = 1280,
+            surfaceHeight = 720,
+            visibleArea = Rect(0, 0, 1280, 720),
+            stableArea = null
+        )
+        assertTrue("Fallback right viewport must start right of left list", reserved.left >= 500)
+        assertTrue("Fallback right viewport center must sit in right region", reserved.exactCenterX() > 750f)
     }
 
     private fun waitForLoadedMapTemplate(screen: CarOfflineRegionTrailsScreen): PlaceListMapTemplate {
@@ -594,6 +793,7 @@ class SingletrackCarAppRobolectricTest {
         val items = when (template) {
             is PlaceListMapTemplate -> template.itemList?.items.orEmpty()
             is ListTemplate -> template.singleList?.items.orEmpty()
+            is MapWithContentTemplate -> (template.contentTemplate as? ListTemplate)?.singleList?.items.orEmpty()
             else -> emptyList()
         }
         for (item in items) {
@@ -605,6 +805,18 @@ class SingletrackCarAppRobolectricTest {
             }
         }
     }
+
+    private fun sampleTrailWithGeometry(
+        key: String,
+        name: String,
+        difficulty: TrailDifficulty,
+        points: List<GeoPoint>
+    ): Trail = sampleTrail(key, name, difficulty).copy(
+        centerLat = points.map { it.lat }.average(),
+        centerLon = points.map { it.lon }.average(),
+        geometry = points,
+        routeSegments = listOf(points)
+    )
 
     private fun sampleTrail(
         key: String,
