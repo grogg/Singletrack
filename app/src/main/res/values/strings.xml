@@ -23,6 +23,8 @@
     <string name="car_title_nearby_trails">Nearby MTB Trails</string>
     <string name="car_title_offline_regions">Offline Regions</string>
     <string name="car_title_recent_rides">Recent Rides</string>
+    <string name="car_title_filter_difficulty">Filter by Difficulty</string>
+    <string name="car_action_difficulty">Difficulty</string>
     <string name="car_action_offline">Offline</string>
     <string name="car_action_rides">Rides</string>
     <string name="car_action_refresh">Refresh</string>
@@ -30,7 +32,10 @@
     <string name="car_action_retry">Retry</string>
     <string name="car_action_drive_to_trailhead">Drive to Trailhead</string>
     <string name="car_action_drive_to_start">Drive to Start</string>
+    <string name="car_difficulty_all">All Difficulties</string>
+    <string name="car_difficulty_active_summary">Active • %1$s</string>
     <string name="car_empty_nearby_trails">No MTB trails found nearby. Try Offline Regions or tap Refresh.</string>
+    <string name="car_empty_filtered_trails">No %1$s trails found nearby. Open Difficulty to show all trails.</string>
     <string name="car_empty_offline_regions">No offline trail regions downloaded yet. Save a region on your phone before heading out.</string>
     <string name="car_empty_recent_rides">No recorded MTB rides yet.</string>
     <string name="car_location_permission_message">Location permission is needed to find nearby trailheads and show your position on the map, or browse saved Offline Regions.</string>

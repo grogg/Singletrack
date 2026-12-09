@@ -275,21 +275,23 @@ class DefaultCarTrailDataSource(
 
         val preferredId = preferences.defaultOfflineRegionId
         val selected = if (referenceLat != null && referenceLon != null) {
-            val withinRadius = regions
-                .filter {
-                    GeoUtils.haversineMiles(referenceLat, referenceLon, it.centerLat, it.centerLon) <=
-                        GeoUtils.RADIUS_TWENTY_MILES
-                }
-                .minByOrNull {
-                    GeoUtils.haversineMiles(referenceLat, referenceLon, it.centerLat, it.centerLon)
-                }
+            val regionsWithDistance = regions.map { region ->
+                region to GeoUtils.haversineMiles(
+                    referenceLat,
+                    referenceLon,
+                    region.centerLat,
+                    region.centerLon
+                )
+            }
+            val withinRadius = regionsWithDistance
+                .filter { (_, distance) -> distance <= GeoUtils.RADIUS_TWENTY_MILES }
+                .minByOrNull { (_, distance) -> distance }
+                ?.first
             when {
                 withinRadius != null -> withinRadius
                 requireWithinRegionRadius -> return null
                 else -> regions.firstOrNull { it.id == preferredId }
-                    ?: regions.minByOrNull {
-                        GeoUtils.haversineMiles(referenceLat, referenceLon, it.centerLat, it.centerLon)
-                    }
+                    ?: regionsWithDistance.minByOrNull { (_, distance) -> distance }?.first
                     ?: regions.first()
             }
         } else {

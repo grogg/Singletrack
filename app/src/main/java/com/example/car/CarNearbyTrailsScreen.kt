@@ -18,6 +18,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import com.example.R
 import com.example.car.CarTemplateHelpers.setCompatHeader
+import com.example.domain.model.TrailDifficulty
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -34,6 +35,7 @@ class CarNearbyTrailsScreen(
     private var loadJob: Job? = null
     private var isLoading: Boolean = true
     private var feed: CarTrailFeed? = null
+    private var selectedDifficulty: TrailDifficulty? = null
 
     init {
         lifecycle.addObserver(this)
@@ -46,6 +48,14 @@ class CarNearbyTrailsScreen(
     override fun onDestroy(owner: LifecycleOwner) {
         loadJob?.cancel()
         screenScope.cancel()
+    }
+
+    fun setDifficultyFilter(difficulty: TrailDifficulty?) {
+        if (selectedDifficulty == difficulty) return
+        selectedDifficulty = difficulty
+        if (lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
+            invalidate()
+        }
     }
 
     fun loadTrails(forceRefresh: Boolean, notifyTemplateUpdate: Boolean = true) {
@@ -70,7 +80,48 @@ class CarNearbyTrailsScreen(
     }
 
     override fun onGetTemplate(): Template {
-        val actionStrip = ActionStrip.Builder()
+        val actionStrip = buildMainActionStrip()
+        val canShowLocationDot = dataSource.hasLocationPermission()
+
+        if (isLoading && feed == null) {
+            return buildLoadingMapTemplate(actionStrip, canShowLocationDot)
+        }
+
+        return when (val currentFeed = feed) {
+            is CarTrailFeed.Loaded -> buildLoadedMapTemplate(currentFeed, actionStrip, canShowLocationDot)
+            CarTrailFeed.PermissionMissing -> buildPermissionMessageTemplate()
+            CarTrailFeed.LocationUnavailable -> buildStatusMessageTemplate(
+                carContext.getString(R.string.car_location_unavailable_message)
+            )
+            is CarTrailFeed.Error -> buildStatusMessageTemplate(
+                currentFeed.message.ifBlank { carContext.getString(R.string.car_location_unavailable_message) }
+            )
+            null -> buildLoadingMapTemplate(actionStrip, canShowLocationDot)
+        }
+    }
+
+    private fun buildMainActionStrip(): ActionStrip {
+        val activeDifficulty = selectedDifficulty
+        val filterActionBuilder = Action.Builder()
+            .setTitle(activeDifficulty?.label ?: carContext.getString(R.string.car_action_difficulty))
+            .setOnClickListener {
+                val loadedTrails = (feed as? CarTrailFeed.Loaded)?.trails.orEmpty()
+                CarTemplateHelpers.safePush(
+                    screenManager,
+                    CarDifficultyFilterScreen(
+                        carContext = carContext,
+                        trails = loadedTrails,
+                        selectedDifficulty = selectedDifficulty,
+                        onDifficultySelected = ::setDifficultyFilter
+                    )
+                )
+            }
+        if (activeDifficulty != null) {
+            filterActionBuilder.setFlags(Action.FLAG_PRIMARY)
+        }
+
+        return ActionStrip.Builder()
+            .addAction(filterActionBuilder.build())
             .addAction(
                 Action.Builder()
                     .setTitle(carContext.getString(R.string.car_action_offline))
@@ -94,36 +145,19 @@ class CarNearbyTrailsScreen(
                     .build()
             )
             .build()
+    }
 
-        val canShowLocationDot = dataSource.hasLocationPermission()
-
-        if (isLoading && feed == null) {
-            return PlaceListMapTemplate.Builder()
-                .setTitle(carContext.getString(R.string.car_title_nearby_trails))
-                .setHeaderAction(Action.APP_ICON)
-                .setActionStrip(actionStrip)
-                .setCurrentLocationEnabled(canShowLocationDot)
-                .setLoading(true)
-                .build()
-        }
-
-        return when (val currentFeed = feed) {
-            is CarTrailFeed.Loaded -> buildLoadedMapTemplate(currentFeed, actionStrip, canShowLocationDot)
-            CarTrailFeed.PermissionMissing -> buildPermissionMessageTemplate()
-            CarTrailFeed.LocationUnavailable -> buildStatusMessageTemplate(
-                carContext.getString(R.string.car_location_unavailable_message)
-            )
-            is CarTrailFeed.Error -> buildStatusMessageTemplate(
-                currentFeed.message.ifBlank { carContext.getString(R.string.car_location_unavailable_message) }
-            )
-            null -> PlaceListMapTemplate.Builder()
-                .setTitle(carContext.getString(R.string.car_title_nearby_trails))
-                .setHeaderAction(Action.APP_ICON)
-                .setActionStrip(actionStrip)
-                .setCurrentLocationEnabled(canShowLocationDot)
-                .setLoading(true)
-                .build()
-        }
+    private fun buildLoadingMapTemplate(
+        actionStrip: ActionStrip,
+        canShowLocationDot: Boolean
+    ): PlaceListMapTemplate {
+        return PlaceListMapTemplate.Builder()
+            .setTitle(carContext.getString(R.string.car_title_nearby_trails))
+            .setHeaderAction(Action.APP_ICON)
+            .setActionStrip(actionStrip)
+            .setCurrentLocationEnabled(canShowLocationDot)
+            .setLoading(true)
+            .build()
     }
 
     private fun buildLoadedMapTemplate(
@@ -132,8 +166,14 @@ class CarNearbyTrailsScreen(
         canShowLocationDot: Boolean
     ): Template {
         val unit = dataSource.currentMeasurementUnit()
+        val activeDifficulty = selectedDifficulty
+        val baseTitle = loaded.originLabel.trim().ifBlank {
+            carContext.getString(R.string.car_title_nearby_trails)
+        }
+        val title = activeDifficulty?.let { "$baseTitle • ${it.label}" } ?: baseTitle
+
         val builder = PlaceListMapTemplate.Builder()
-            .setTitle(loaded.originLabel.trim().ifBlank { carContext.getString(R.string.car_title_nearby_trails) })
+            .setTitle(title)
             .setHeaderAction(Action.APP_ICON)
             .setActionStrip(actionStrip)
             .setCurrentLocationEnabled(canShowLocationDot)
@@ -143,11 +183,22 @@ class CarNearbyTrailsScreen(
             return builder.setLoading(true).build()
         }
 
+        val filteredTrails = if (activeDifficulty == null) {
+            loaded.trails
+        } else {
+            loaded.trails.filter { it.difficulty == activeDifficulty }
+        }
+        val emptyMessage = if (activeDifficulty != null) {
+            carContext.getString(R.string.car_empty_filtered_trails, activeDifficulty.label)
+        } else {
+            carContext.getString(R.string.car_empty_nearby_trails)
+        }
+
         val itemList = CarTemplateHelpers.buildTrailPlaceItemList(
             carContext = carContext,
-            trails = loaded.trails,
+            trails = filteredTrails,
             unit = unit,
-            emptyMessage = carContext.getString(R.string.car_empty_nearby_trails),
+            emptyMessage = emptyMessage,
             onTrailSelected = { trail ->
                 CarTemplateHelpers.safePush(
                     screenManager,

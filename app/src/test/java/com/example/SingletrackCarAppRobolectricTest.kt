@@ -467,6 +467,101 @@ class SingletrackCarAppRobolectricTest {
         assertBundlerRoundTrip(template)
     }
 
+    @Test
+    fun `main car screen filters trails by difficulty via CarDifficultyFilterScreen and resets cleanly`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val testCarContext = TestCarContext.createCarContext(context)
+        val easyTrail = sampleTrail("way/10", "Rusty Pedal", TrailDifficulty.EASY)
+        val blueTrail = sampleTrail("way/20", "Klonzo Loop", TrailDifficulty.INTERMEDIATE)
+        val blackTrail = sampleTrail("way/30", "Amasa Back", TrailDifficulty.ADVANCED)
+
+        val screen = CarNearbyTrailsScreen(
+            testCarContext,
+            FakeCarTrailDataSource(
+                nearbyFeed = CarTrailFeed.Loaded(
+                    originLabel = "Moab, UT",
+                    originLat = 38.5733,
+                    originLon = -109.5498,
+                    trails = listOf(easyTrail, blueTrail, blackTrail),
+                    isFromOfflineCache = false,
+                    hasLiveLocation = true
+                ),
+                locationPermissionGranted = true
+            )
+        )
+        val screenManager = testCarContext.getCarService(ScreenManager::class.java)
+        screenManager.push(screen)
+        ScreenController(screen).moveToState(Lifecycle.State.RESUMED)
+        Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+
+        val initialTemplate = screen.onGetTemplate() as PlaceListMapTemplate
+        assertEquals("Moab, UT", initialTemplate.title?.toString())
+        assertEquals(3, initialTemplate.itemList?.items?.size)
+
+        val filterAction = initialTemplate.actionStrip?.actions?.firstOrNull {
+            it.title?.toString() == context.getString(R.string.car_action_difficulty)
+        }
+        assertNotNull("Expected Difficulty filter action on main screen ActionStrip", filterAction)
+        assertBundlerRoundTrip(initialTemplate)
+
+        filterAction?.onClickDelegate?.sendClick(
+            object : OnDoneCallback {
+                override fun onSuccess(response: Bundleable?) = Unit
+                override fun onFailure(response: Bundleable) = Unit
+            }
+        )
+        Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+
+        val pushedScreen = screenManager.top
+        assertTrue("Expected CarDifficultyFilterScreen, got ${pushedScreen::class.simpleName}", pushedScreen is com.example.car.CarDifficultyFilterScreen)
+        ScreenController(pushedScreen).moveToState(Lifecycle.State.RESUMED)
+        Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+        val filterTemplate = pushedScreen.onGetTemplate() as ListTemplate
+        assertBundlerRoundTrip(filterTemplate)
+
+        val rows = filterTemplate.singleList?.items.orEmpty().map { it as Row }
+        val intermediateRow = rows.firstOrNull { it.title?.toString()?.contains("Intermediate") == true }
+        assertNotNull("Expected Intermediate difficulty option", intermediateRow)
+        assertEquals("1 trail", intermediateRow?.texts?.firstOrNull()?.toString())
+
+        intermediateRow?.onClickDelegate?.sendClick(
+            object : OnDoneCallback {
+                override fun onSuccess(response: Bundleable?) = Unit
+                override fun onFailure(response: Bundleable) = Unit
+            }
+        )
+        Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+
+        assertTrue(screenManager.top is CarNearbyTrailsScreen)
+        val filteredTemplate = screen.onGetTemplate() as PlaceListMapTemplate
+        assertEquals("Moab, UT • Intermediate", filteredTemplate.title?.toString())
+        assertEquals(1, filteredTemplate.itemList?.items?.size)
+        assertEquals("Klonzo Loop", (filteredTemplate.itemList?.items?.first() as Row).title?.toString())
+        assertTrue(
+            filteredTemplate.actionStrip?.actions?.any {
+                it.title?.toString() == "Intermediate"
+            } == true
+        )
+        assertBundlerRoundTrip(filteredTemplate)
+
+        // Filtering to Expert (0 trails) shows empty-filter guidance
+        screen.setDifficultyFilter(TrailDifficulty.EXPERT)
+        val emptyFilteredTemplate = screen.onGetTemplate() as PlaceListMapTemplate
+        assertEquals("Moab, UT • Expert", emptyFilteredTemplate.title?.toString())
+        assertEquals(0, emptyFilteredTemplate.itemList?.items?.size)
+        assertEquals(
+            context.getString(R.string.car_empty_filtered_trails, "Expert"),
+            emptyFilteredTemplate.itemList?.noItemsMessage?.toString()
+        )
+        assertBundlerRoundTrip(emptyFilteredTemplate)
+
+        // Resetting back to All Difficulties restores all 3 trails
+        screen.setDifficultyFilter(null)
+        val resetTemplate = screen.onGetTemplate() as PlaceListMapTemplate
+        assertEquals("Moab, UT", resetTemplate.title?.toString())
+        assertEquals(3, resetTemplate.itemList?.items?.size)
+    }
+
     private fun waitForLoadedMapTemplate(screen: CarOfflineRegionTrailsScreen): PlaceListMapTemplate {
         val deadline = System.currentTimeMillis() + 5_000L
         while (System.currentTimeMillis() < deadline) {

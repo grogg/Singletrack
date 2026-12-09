@@ -82,8 +82,8 @@ fun MapZoomRecenterControlsColumn(
     onRecenter: () -> Unit,
     recenterTag: String,
     recenterContentDescription: String,
-    recenterIcon: ImageVector = Icons.Filled.MyLocation,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    recenterIcon: ImageVector = Icons.Filled.MyLocation
 ) {
     Column(
         modifier = modifier,

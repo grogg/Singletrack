@@ -140,10 +140,9 @@ class SingletrackAppRobolectricTest {
         val controller = Robolectric.buildActivity(PermissionsRationaleActivity::class.java).setup()
         val activity = controller.get()
         val cutoutMode = activity.window.attributes.layoutInDisplayCutoutMode
-        assertTrue(
-            "Expected shortEdges or always cutout mode, got $cutoutMode",
-            cutoutMode == WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES ||
-                cutoutMode == WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+        assertEquals(
+            WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS,
+            cutoutMode
         )
     }
 

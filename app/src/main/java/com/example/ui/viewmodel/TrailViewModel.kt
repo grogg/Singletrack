@@ -1513,7 +1513,6 @@ class TrailViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     override fun onCleared() {
-        super.onCleared()
         rideTimerJob?.cancel()
         rideGpsJob?.cancel()
         gpxInitFixJob?.cancel()
