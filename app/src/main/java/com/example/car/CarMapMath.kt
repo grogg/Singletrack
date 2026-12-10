@@ -7,7 +7,6 @@ import com.example.domain.model.GeoPoint
 import com.example.domain.model.Trail
 import com.example.domain.model.TrailDifficulty
 import kotlin.math.abs
-import kotlin.math.hypot
 import kotlin.math.ln
 import kotlin.math.roundToInt
 
@@ -207,15 +206,5 @@ internal object CarMapMath {
         y1: Float,
         x2: Float,
         y2: Float
-    ): Float {
-        val dx = x2 - x1
-        val dy = y2 - y1
-        if (dx == 0f && dy == 0f) {
-            return hypot((px - x1).toDouble(), (py - y1).toDouble()).toFloat()
-        }
-        val t = (((px - x1) * dx + (py - y1) * dy) / (dx * dx + dy * dy)).coerceIn(0f, 1f)
-        val projX = x1 + t * dx
-        val projY = y1 + t * dy
-        return hypot((px - projX).toDouble(), (py - projY).toDouble()).toFloat()
-    }
+    ): Float = WebMercatorUtils.pointToSegmentDistance(px, py, x1, y1, x2, y2)
 }

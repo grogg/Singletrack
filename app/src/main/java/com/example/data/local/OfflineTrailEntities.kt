@@ -29,7 +29,7 @@ data class OfflineRegionEntity(
             onDelete = ForeignKey.CASCADE
         )
     ],
-    indices = [Index(value = ["regionId"])]
+    indices = [Index(value = ["regionId"]), Index(value = ["osmKey"])]
 )
 data class CachedTrailEntity(
     val regionId: String,

@@ -1,13 +1,9 @@
 package com.example
 
 import android.Manifest
-import android.app.Activity
-import android.content.Context
-import android.content.ContextWrapper
 import android.content.Intent
 import android.os.Build
 import android.os.Bundle
-import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -32,6 +28,9 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
 import androidx.health.connect.client.PermissionController
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.data.bluetooth.BleCyclingSensorManager
@@ -40,16 +39,16 @@ import com.example.data.health.HealthConnectSyncManager
 import com.example.data.location.RideRecordingService
 import com.example.domain.model.RecordedRide
 import com.example.domain.model.RideRecordingStatus
-import com.example.ui.components.FormatUtils
 import com.example.ui.components.GpxNavigatorTopoMap
-import com.example.ui.components.LocationPickerSheet
 import com.example.ui.components.RecordedRideTopoMap
 import com.example.ui.components.TrailRadarMap
-import com.example.ui.components.UnitSettingsDialog
+import com.example.ui.screens.KeepScreenAwakeEffect
 import com.example.ui.screens.LiveRideCockpitScreen
 import com.example.ui.screens.PickerPurpose
 import com.example.ui.screens.SingletrackAppActions
+import com.example.ui.screens.SingletrackModals
 import com.example.ui.screens.SingletrackScaffoldShell
+import com.example.ui.screens.findHostActivity
 import com.example.ui.theme.SingletrackTheme
 import com.example.ui.viewmodel.AppDestination
 import com.example.ui.viewmodel.BlePermissionAction
@@ -100,19 +99,36 @@ fun SingletrackApp(
     var pendingBlePermissionAction by remember { mutableStateOf(BlePermissionAction.CONNECT_ALL) }
     var pendingGpxExportRide by remember { mutableStateOf<RecordedRide?>(null) }
     var pendingStartGpxNavAfterPermission by remember { mutableStateOf(false) }
+    var pendingOfflineGpsAfterPermission by remember { mutableStateOf(false) }
     var hasAskedNotificationPermission by rememberSaveable { mutableStateOf(false) }
+
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, viewModel) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                viewModel.syncLocationPermission()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     val locationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions()
     ) { permissions ->
         val granted = permissions[Manifest.permission.ACCESS_FINE_LOCATION] == true ||
             permissions[Manifest.permission.ACCESS_COARSE_LOCATION] == true
-        viewModel.onLocationPermissionResult(granted)
-        if (granted && pendingStartGpxNavAfterPermission) {
-            pendingStartGpxNavAfterPermission = false
+        val startGpx = pendingStartGpxNavAfterPermission
+        val downloadOffline = pendingOfflineGpsAfterPermission
+        pendingStartGpxNavAfterPermission = false
+        pendingOfflineGpsAfterPermission = false
+        viewModel.onLocationPermissionResult(
+            granted = granted,
+            triggerExploreScan = !startGpx && !downloadOffline,
+            downloadOfflineAfter = downloadOffline
+        )
+        if (granted && startGpx) {
             viewModel.startGpxNavigation()
-        } else {
-            pendingStartGpxNavAfterPermission = false
         }
     }
 
@@ -269,7 +285,14 @@ fun SingletrackApp(
         { runBleAction(BlePermissionAction.CONNECT_HR) { viewModel.connectPairedBleHrSensor() } }
     }
 
-    val actions = remember(viewModel, context) {
+    val actions = remember(
+        viewModel,
+        requestLocationPermission,
+        shareRideGpx,
+        saveRideGpxFile,
+        launchSelectGpxFile,
+        launchHcPermissions
+    ) {
         SingletrackAppActions(
             onSelectDestination = viewModel::selectDestination,
             onRequestLocationPermission = requestLocationPermission,
@@ -340,7 +363,7 @@ fun SingletrackApp(
 
         SideEffect {
             if (!view.isInEditMode) {
-                val window = findActivity(view.context)?.window
+                val window = findHostActivity(view.context)?.window
                 if (window != null) {
                     val controller = WindowCompat.getInsetsController(window, view)
                     controller.isAppearanceLightStatusBars = !isDark && !hasDarkTopHeader
@@ -434,95 +457,23 @@ fun SingletrackApp(
         }
     }
 
-    if (pickerPurpose != PickerPurpose.NONE) {
-        LocationPickerSheet(
-            title = if (pickerPurpose == PickerPurpose.OFFLINE_DOWNLOAD) {
-                "Download ${FormatUtils.formatRadiusShort(unit = state.measurementUnit)} Region"
-            } else {
-                "Choose Riding Area"
-            },
-            query = state.placeSearchQuery,
-            results = state.placeSearchResults,
-            isSearching = state.isSearchingPlaces,
-            searchError = state.placeSearchError,
-            onQueryChange = viewModel::updatePlaceSearchQuery,
-            onSearch = viewModel::searchPlaces,
-            onUseCurrentGps = {
-                if (viewModel.uiState.value.hasLocationPermission) {
-                    viewModel.locateAndScanCurrentPosition()
-                } else {
-                    requestLocationPermission()
-                }
-            },
-            onSelectPlace = { place ->
-                if (pickerPurpose == PickerPurpose.OFFLINE_DOWNLOAD) {
-                    viewModel.downloadRegionForOffline(place.name, place.lat, place.lon)
-                } else {
-                    viewModel.selectCustomLocation(place)
-                }
-            },
-            onDismiss = { pickerPurpose = PickerPurpose.NONE },
-            measurementUnit = state.measurementUnit
-        )
-    }
-
-    if (showSettingsDialog) {
-        UnitSettingsDialog(
-            currentUnit = state.measurementUnit,
-            onSelectUnit = viewModel::setMeasurementUnit,
-            loadOfflineByDefault = state.loadOfflineMapsByDefault,
-            offlineRegions = state.offlineRegions,
-            defaultOfflineRegionId = state.defaultOfflineRegionId,
-            onToggleLoadOfflineByDefault = viewModel::setLoadOfflineMapsByDefault,
-            onSelectDefaultOfflineRegion = viewModel::setDefaultOfflineRegion,
-            openRecordingScreenOnStart = state.openRecordingScreenOnStart,
-            onToggleOpenRecordingScreenOnStart = viewModel::setOpenRecordingScreenOnStart,
-            voiceCuesEnabled = state.voiceCuesEnabled,
-            onToggleVoiceCues = viewModel::setVoiceCuesEnabled,
-            gpxFullVoiceNavigationEnabled = state.gpxFullVoiceNavigationEnabled,
-            onToggleGpxFullVoiceNavigation = viewModel::setGpxFullVoiceNavigationEnabled,
-            bleSensorState = state.bleSensorState,
-            onRequestBleScan = requestBleScan,
-            onStopBleScan = viewModel::stopBleSensorScan,
-            onPairBleSensor = viewModel::pairBleSensor,
-            onConnectPairedBle = connectPairedBle,
-            onForgetBleSensor = viewModel::forgetBleSensor,
-            onSelectWheelCircumference = viewModel::setWheelCircumferenceMm,
-            onRequestBleHrScan = requestBleHrScan,
-            onStopBleHrScan = viewModel::stopBleHrScan,
-            onPairBleHrSensor = viewModel::pairBleHrSensor,
-            onConnectPairedBleHr = connectPairedBleHr,
-            onForgetBleHrSensor = viewModel::forgetBleHrSensor,
-            healthConnectStatus = state.healthConnectStatus,
-            autoSyncEnabled = state.autoSyncToHealthConnect,
-            onConnectHealthConnect = launchHcPermissions,
-            onInstallHealthConnect = {
-                runCatching {
-                    context.startActivity(
-                        viewModel.healthConnectSyncManager.buildInstallHealthConnectIntent()
-                    )
-                }
-            },
-            onOpenHealthConnectSettings = {
-                runCatching {
-                    context.startActivity(
-                        viewModel.healthConnectSyncManager.buildOpenHealthConnectSettingsIntent()
-                    )
-                }
-            },
-            onOpenGoogleFit = {
-                viewModel.healthConnectSyncManager.buildOpenGoogleFitIntent()?.let {
-                    context.startActivity(it)
-                }
-            },
-            onToggleAutoSync = viewModel::setAutoSyncToHealthConnect,
-            onDismiss = {
-                viewModel.stopBleSensorScan()
-                viewModel.stopBleHrScan()
-                showSettingsDialog = false
-            }
-        )
-    }
+    SingletrackModals(
+        state = state,
+        viewModel = viewModel,
+        pickerPurpose = pickerPurpose,
+        showSettingsDialog = showSettingsDialog,
+        onDismissPicker = { pickerPurpose = PickerPurpose.NONE },
+        onDismissSettings = { showSettingsDialog = false },
+        onRequestLocationPermission = { purpose ->
+            pendingOfflineGpsAfterPermission = (purpose == PickerPurpose.OFFLINE_DOWNLOAD)
+            requestLocationPermission()
+        },
+        onRequestBleScan = requestBleScan,
+        onConnectPairedBle = connectPairedBle,
+        onRequestBleHrScan = requestBleHrScan,
+        onConnectPairedBleHr = connectPairedBleHr,
+        onConnectHealthConnect = launchHcPermissions
+    )
 }
 
 private val GPX_MIME_TYPES = arrayOf(
@@ -532,31 +483,3 @@ private val GPX_MIME_TYPES = arrayOf(
     "application/octet-stream",
     "*/*"
 )
-
-@Composable
-internal fun KeepScreenAwakeEffect(keepAwake: Boolean) {
-    val view = LocalView.current
-    DisposableEffect(view, keepAwake) {
-        val window = findActivity(view.context)?.window
-        if (!view.isInEditMode) {
-            view.keepScreenOn = keepAwake
-            if (keepAwake) {
-                window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-            } else {
-                window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-            }
-        }
-        onDispose {
-            if (!view.isInEditMode) {
-                view.keepScreenOn = false
-                window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-            }
-        }
-    }
-}
-
-private tailrec fun findActivity(context: Context): Activity? = when (context) {
-    is Activity -> context
-    is ContextWrapper -> findActivity(context.baseContext)
-    else -> null
-}

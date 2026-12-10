@@ -1,7 +1,6 @@
 package com.example.ui.viewmodel
 
 import android.app.Application
-import android.location.Location
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -9,26 +8,17 @@ import com.example.data.audio.AndroidVoiceCueSpeaker
 import com.example.data.audio.VoiceCueAlertEngine
 import com.example.data.audio.VoiceCueSpeaker
 import com.example.data.bluetooth.BleCyclingSensorManager
-import com.example.data.bluetooth.CscSensorReading
-import com.example.data.bluetooth.HrSensorReading
-import com.example.data.export.GpxTrackParser
 import com.example.data.health.HealthConnectSyncManager
 import com.example.data.local.AppPreferences
 import com.example.data.local.GpxTrackStorage
 import com.example.data.local.SingletrackDatabase
-import com.example.data.location.DeviceLocationResult
 import com.example.data.location.LocationProvider
 import com.example.data.location.RideNotificationAction
 import com.example.data.location.RideRecordingNotificationBus
-import com.example.data.location.RideRecordingService
 import com.example.data.location.RideTracker
-import com.example.data.repository.GeoUtils
-import com.example.data.repository.GpxNavigationEngine
 import com.example.data.repository.RideRepository
 import com.example.data.repository.TrailRepository
-import com.example.domain.model.ActiveRideMetrics
 import com.example.domain.model.DiscoveredBleSensor
-import com.example.domain.model.GpxNavigationState
 import com.example.domain.model.LocationPlace
 import com.example.domain.model.MeasurementUnit
 import com.example.domain.model.OfflineRegion
@@ -38,17 +28,11 @@ import com.example.domain.model.Trail
 import com.example.domain.model.TrailDifficulty
 import com.example.domain.model.TrailSortOrder
 import com.example.domain.model.TrailViewMode
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.update
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import kotlinx.coroutines.yield
 
 enum class BlePermissionAction {
@@ -87,57 +71,54 @@ class TrailViewModel(application: Application) : AndroidViewModel(application) {
     )
     val uiState: StateFlow<MainUiState> = _uiState.asStateFlow()
 
-    private var rideTimerJob: Job? = null
-    private var rideGpsJob: Job? = null
-    private var gpxNavGpsJob: Job? = null
-    private var gpxInitFixJob: Job? = null
-    private var locateJob: Job? = null
-    private var trailScanJob: Job? = null
-    private var detailLoadJob: Job? = null
-    private var offlineDownloadJob: Job? = null
-    private var placeSearchJob: Job? = null
-    private var locationLabelJob: Job? = null
-    private val rideAccumulator = RideRecordingAccumulator()
+    private val discoveryController = TrailDiscoveryController(
+        scope = viewModelScope,
+        uiState = _uiState,
+        trailRepository = trailRepository,
+        locationProvider = locationProvider,
+        appPreferences = appPreferences
+    )
+
+    private val rideController: RideRecordingController
+
+    private val gpxController = GpxNavigationController(
+        application = application,
+        scope = viewModelScope,
+        uiState = _uiState,
+        gpxTrackStorage = gpxTrackStorage,
+        locationProvider = locationProvider,
+        rideTracker = rideTracker,
+        voiceCueAlertEngine = voiceCueAlertEngine,
+        voiceCueSpeaker = voiceCueSpeaker,
+        onStartRideForTrack = { trackName -> rideController.startRide(trailName = trackName) },
+        onFinishRideIfActive = { rideController.finishAndSaveRide() }
+    )
 
     init {
+        rideController = RideRecordingController(
+            application = application,
+            scope = viewModelScope,
+            uiState = _uiState,
+            rideRepository = rideRepository,
+            locationProvider = locationProvider,
+            rideTracker = rideTracker,
+            bleSensorManager = bleSensorManager,
+            healthConnectSyncManager = healthConnectSyncManager,
+            voiceCueAlertEngine = voiceCueAlertEngine,
+            voiceCueSpeaker = voiceCueSpeaker,
+            onConnectPairedSensors = ::connectPairedSensorsIfPermitted,
+            onSyncGpxGpsLoop = gpxController::syncGpxNavigationGpsLoop,
+            onGpxTransitionDuringRide = gpxController::maybeSpeakOffRouteAlert
+        )
         observeLocalData()
         observeBleSensors()
         observeNotificationActions()
         refreshHealthConnectStatus()
-        initializeStartupTrails()
-        viewModelScope.launch {
-            val savedTrack = withContext(Dispatchers.IO) { gpxTrackStorage.loadActiveTrack() }
-            if (savedTrack != null) {
-                _uiState.update { state ->
-                    if (state.gpxNavigation.track == null) {
-                        state.copy(gpxNavigation = GpxNavigationEngine.idleState(savedTrack))
-                    } else {
-                        state
-                    }
-                }
-            }
-        }
+        discoveryController.initializeStartupTrails()
+        gpxController.loadSavedTrackOnStartup()
         viewModelScope.launch {
             yield()
             connectPairedSensorsIfPermitted()
-        }
-    }
-
-    private fun initializeStartupTrails() {
-        viewModelScope.launch {
-            yield()
-            if (_uiState.value.loadOfflineMapsByDefault) {
-                val regions = trailRepository.getOfflineRegionsOnce()
-                val preferredId = _uiState.value.defaultOfflineRegionId
-                val targetRegion = regions.firstOrNull { it.id == preferredId } ?: regions.firstOrNull()
-                if (targetRegion != null) {
-                    openOfflineRegion(targetRegion)
-                    return@launch
-                }
-            }
-            if (locationProvider.hasLocationPermission()) {
-                locateAndScanCurrentPosition()
-            }
         }
     }
 
@@ -178,12 +159,24 @@ class TrailViewModel(application: Application) : AndroidViewModel(application) {
         }
         viewModelScope.launch {
             bleSensorManager.readings.collect { reading ->
-                processBleSensorReading(reading)
+                rideController.processBleSensorReading(reading)
             }
         }
         viewModelScope.launch {
             bleSensorManager.hrReadings.collect { reading ->
-                processBleHrReading(reading)
+                rideController.processBleHrReading(reading)
+            }
+        }
+    }
+
+    private fun observeNotificationActions() {
+        viewModelScope.launch {
+            RideRecordingNotificationBus.actions.collect { action ->
+                when (action) {
+                    RideNotificationAction.PAUSE -> pauseRide()
+                    RideNotificationAction.RESUME -> resumeRide()
+                    RideNotificationAction.FINISH -> finishAndSaveRide()
+                }
             }
         }
     }
@@ -238,241 +231,42 @@ class TrailViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun startBleSensorScan() {
-        bleSensorManager.startScan()
-    }
-
-    fun stopBleSensorScan() {
-        bleSensorManager.stopScan()
-    }
-
-    fun pairBleSensor(sensor: DiscoveredBleSensor) {
-        bleSensorManager.pairAndConnect(sensor)
-    }
-
-    fun connectPairedBleSensor() {
-        bleSensorManager.connectPairedSensor()
-    }
-
+    fun startBleSensorScan() = bleSensorManager.startScan()
+    fun stopBleSensorScan() = bleSensorManager.stopScan()
+    fun pairBleSensor(sensor: DiscoveredBleSensor) = bleSensorManager.pairAndConnect(sensor)
+    fun connectPairedBleSensor() = bleSensorManager.connectPairedSensor()
     fun forgetBleSensor() {
         bleSensorManager.forgetPairedSensor()
         _uiState.update { it.copy(snackbarMessage = "Bluetooth cycling sensor unpaired") }
     }
-
-    fun setWheelCircumferenceMm(circumferenceMm: Int) {
-        bleSensorManager.updateWheelCircumference(circumferenceMm)
-    }
-
-    fun startBleHrScan() {
-        bleSensorManager.startHrScan()
-    }
-
-    fun stopBleHrScan() {
-        bleSensorManager.stopHrScan()
-    }
-
-    fun pairBleHrSensor(sensor: DiscoveredBleSensor) {
-        bleSensorManager.pairAndConnectHr(sensor)
-    }
-
-    fun connectPairedBleHrSensor() {
-        bleSensorManager.connectPairedHrSensor()
-    }
-
+    fun setWheelCircumferenceMm(circumferenceMm: Int) = bleSensorManager.updateWheelCircumference(circumferenceMm)
+    fun startBleHrScan() = bleSensorManager.startHrScan()
+    fun stopBleHrScan() = bleSensorManager.stopHrScan()
+    fun pairBleHrSensor(sensor: DiscoveredBleSensor) = bleSensorManager.pairAndConnectHr(sensor)
+    fun connectPairedBleHrSensor() = bleSensorManager.connectPairedHrSensor()
     fun forgetBleHrSensor() {
         bleSensorManager.forgetPairedHrSensor()
         _uiState.update { it.copy(snackbarMessage = "Bluetooth heart rate monitor unpaired") }
     }
 
     fun openRideDetail(ride: RecordedRide) {
-        _uiState.update {
-            it.copy(
-                selectedRide = ride,
-                isFullScreenRideMap = false
-            )
-        }
+        _uiState.update { it.copy(selectedRide = ride, isFullScreenRideMap = false) }
     }
 
     fun closeRideDetail() {
-        _uiState.update {
-            it.copy(
-                selectedRide = null,
-                isFullScreenRideMap = false
-            )
-        }
+        _uiState.update { it.copy(selectedRide = null, isFullScreenRideMap = false) }
     }
 
-    fun openFullScreenRideMap() {
-        _uiState.update { it.copy(isFullScreenRideMap = true) }
-    }
+    fun openFullScreenRideMap() = _uiState.update { it.copy(isFullScreenRideMap = true) }
+    fun closeFullScreenRideMap() = _uiState.update { it.copy(isFullScreenRideMap = false) }
+    fun openRecordingScreen() = _uiState.update { it.copy(isRecordingScreenOpen = true) }
+    fun closeRecordingScreen() = _uiState.update { it.copy(isRecordingScreenOpen = false) }
 
-    fun closeFullScreenRideMap() {
-        _uiState.update { it.copy(isFullScreenRideMap = false) }
-    }
-
-    fun openRecordingScreen() {
-        _uiState.update { it.copy(isRecordingScreenOpen = true) }
-    }
-
-    fun closeRecordingScreen() {
-        _uiState.update { it.copy(isRecordingScreenOpen = false) }
-    }
-
-    // GPX Track Navigator operations
-    fun selectGpxFile(uri: Uri) {
-        viewModelScope.launch {
-            val parsed = withContext(Dispatchers.IO) {
-                GpxTrackParser.parseFromUri(getApplication(), uri)
-            }
-            parsed.onSuccess { track ->
-                gpxInitFixJob?.cancel()
-                gpxNavGpsJob?.cancel()
-                voiceCueAlertEngine.resetGpxState()
-                withContext(Dispatchers.IO) {
-                    gpxTrackStorage.saveActiveTrack(track)
-                }
-                _uiState.update {
-                    it.copy(
-                        gpxNavigation = GpxNavigationEngine.idleState(track),
-                        snackbarMessage = "Loaded GPX route \"${track.name}\" (${track.points.size} pts)"
-                    )
-                }
-            }.onFailure { err ->
-                _uiState.update {
-                    it.copy(snackbarMessage = "Could not load GPX file: ${err.localizedMessage ?: "Invalid GPX"}")
-                }
-            }
-        }
-    }
-
-    fun startGpxNavigation() {
-        val currentNav = _uiState.value.gpxNavigation
-        val track = currentNav.track ?: return
-        if (!locationProvider.hasLocationPermission()) {
-            _uiState.update {
-                it.copy(snackbarMessage = "Location permission is required to navigate GPX tracks.")
-            }
-            return
-        }
-
-        voiceCueAlertEngine.resetGpxState()
-        val initial = currentNav.userLocation?.let { loc ->
-            GpxNavigationEngine.updateNavigationProgress(
-                previousState = currentNav.copy(isNavigating = true, followUserLocation = true),
-                track = track,
-                userLat = loc.lat,
-                userLon = loc.lon,
-                userHeadingDegrees = currentNav.userHeadingDegrees
-            )
-        } ?: currentNav.copy(
-            isNavigating = true,
-            followUserLocation = true,
-            turnInstruction = "Acquiring GPS signal for ${track.name}…"
-        )
-
-        _uiState.update { it.copy(gpxNavigation = initial) }
-        maybeSpeakOffRouteAlert(currentNav, initial)
-        if (_uiState.value.activeRide.status == RideRecordingStatus.IDLE) {
-            startRide(trailName = track.name)
-        } else {
-            syncGpxNavigationGpsLoop()
-        }
-
-        if (initial.userLocation == null) {
-            gpxInitFixJob?.cancel()
-            gpxInitFixJob = viewModelScope.launch {
-                val fix = locationProvider.getCurrentLocation(resolveLabel = false)
-                if (fix is DeviceLocationResult.Success) {
-                    var transition: Pair<GpxNavigationState, GpxNavigationState>? = null
-                    _uiState.update { state ->
-                        val nav = state.gpxNavigation
-                        val activeTrack = nav.track ?: return@update state
-                        if (!nav.isNavigating) return@update state
-                        val next = GpxNavigationEngine.updateNavigationProgress(
-                            previousState = nav,
-                            track = activeTrack,
-                            userLat = fix.lat,
-                            userLon = fix.lon,
-                            userHeadingDegrees = nav.userHeadingDegrees
-                        )
-                        transition = nav to next
-                        state.copy(gpxNavigation = next)
-                    }
-                    transition?.let { (prev, next) ->
-                        maybeSpeakOffRouteAlert(prev, next)
-                    }
-                }
-            }
-        }
-    }
-
-    fun stopGpxNavigation() {
-        stopGpxNavigationInternal(clearTrack = false)
-    }
-
-    fun reverseGpxTrack() {
-        val currentNav = _uiState.value.gpxNavigation
-        val track = currentNav.track ?: return
-        val reversed = GpxTrackParser.reverseTrack(track)
-        voiceCueAlertEngine.resetGpxState()
-        viewModelScope.launch(Dispatchers.IO) {
-            gpxTrackStorage.saveActiveTrack(reversed)
-        }
-        var transition: Pair<GpxNavigationState, GpxNavigationState>? = null
-        _uiState.update { state ->
-            val nav = state.gpxNavigation
-            val updated = if (nav.isNavigating && nav.userLocation != null) {
-                GpxNavigationEngine.updateNavigationProgress(
-                    previousState = nav,
-                    track = reversed,
-                    userLat = nav.userLocation.lat,
-                    userLon = nav.userLocation.lon,
-                    userHeadingDegrees = nav.userHeadingDegrees
-                )
-            } else {
-                GpxNavigationEngine.idleState(reversed).copy(isFullScreenMap = nav.isFullScreenMap)
-            }
-            transition = nav to updated
-            state.copy(
-                gpxNavigation = updated,
-                snackbarMessage = if (reversed.isReversed) "GPX track direction reversed" else "GPX track direction restored"
-            )
-        }
-        transition?.let { (prev, next) ->
-            maybeSpeakOffRouteAlert(prev, next)
-        }
-    }
-
-    fun clearGpxTrack() {
-        stopGpxNavigationInternal(clearTrack = true)
-    }
-
-    private fun stopGpxNavigationInternal(clearTrack: Boolean) {
-        val wasNavigating = _uiState.value.gpxNavigation.isNavigating
-        gpxInitFixJob?.cancel()
-        gpxNavGpsJob?.cancel()
-        gpxNavGpsJob = null
-        voiceCueAlertEngine.resetGpxState()
-        if (clearTrack) {
-            viewModelScope.launch(Dispatchers.IO) {
-                gpxTrackStorage.clearActiveTrack()
-            }
-        }
-        _uiState.update { state ->
-            state.copy(
-                gpxNavigation = if (clearTrack) {
-                    GpxNavigationState()
-                } else {
-                    GpxNavigationEngine.idleState(state.gpxNavigation.track)
-                }
-            )
-        }
-        if (wasNavigating && _uiState.value.activeRide.status != RideRecordingStatus.IDLE) {
-            finishAndSaveRide()
-        } else if (_uiState.value.activeRide.status != RideRecordingStatus.RECORDING) {
-            voiceCueSpeaker.stop()
-        }
-    }
+    fun selectGpxFile(uri: Uri) = gpxController.selectGpxFile(uri)
+    fun startGpxNavigation() = gpxController.startGpxNavigation()
+    fun stopGpxNavigation() = gpxController.stopGpxNavigation(clearTrack = false)
+    fun reverseGpxTrack() = gpxController.reverseGpxTrack()
+    fun clearGpxTrack() = gpxController.stopGpxNavigation(clearTrack = true)
 
     fun openGpxFullScreenMap() {
         _uiState.update { state ->
@@ -501,58 +295,6 @@ class TrailViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { state ->
             if (!state.gpxNavigation.followUserLocation) state
             else state.copy(gpxNavigation = state.gpxNavigation.copy(followUserLocation = false))
-        }
-    }
-
-    private fun syncGpxNavigationGpsLoop() {
-        val state = _uiState.value
-        val shouldRunDedicatedGps = state.gpxNavigation.isNavigating &&
-            state.gpxNavigation.track != null &&
-            state.activeRide.status != RideRecordingStatus.RECORDING &&
-            locationProvider.hasLocationPermission()
-
-        if (!shouldRunDedicatedGps) {
-            gpxNavGpsJob?.cancel()
-            gpxNavGpsJob = null
-            return
-        }
-        if (gpxNavGpsJob?.isActive == true) return
-
-        gpxNavGpsJob = viewModelScope.launch {
-            rideTracker.trackLocationUpdates()
-                .catch { err ->
-                    _uiState.update {
-                        it.copy(snackbarMessage = "GPX navigation GPS error: ${err.localizedMessage ?: "Unavailable"}")
-                    }
-                }
-                .collect { location ->
-                    if (location.hasAccuracy() && location.accuracy > RideRecordingAccumulator.GPS_MAX_ACCURACY_METERS) {
-                        return@collect
-                    }
-                    updateGpxLocation(location)
-                }
-        }
-    }
-
-    private fun updateGpxLocation(location: Location) {
-        var transition: Pair<GpxNavigationState, GpxNavigationState>? = null
-        _uiState.update { state ->
-            val nav = state.gpxNavigation
-            val track = nav.track ?: return@update state
-            if (!nav.isNavigating) return@update state
-            val heading = if (location.hasBearing()) location.bearing else nav.userHeadingDegrees
-            val next = GpxNavigationEngine.updateNavigationProgress(
-                previousState = nav,
-                track = track,
-                userLat = location.latitude,
-                userLon = location.longitude,
-                userHeadingDegrees = heading
-            )
-            transition = nav to next
-            state.copy(gpxNavigation = next)
-        }
-        transition?.let { (prev, next) ->
-            maybeSpeakOffRouteAlert(prev, next)
         }
     }
 
@@ -590,7 +332,7 @@ class TrailViewModel(application: Application) : AndroidViewModel(application) {
             voiceCueAlertEngine.syncMilestoneBaseline(active.distanceMiles, unit)
         }
         _uiState.update { it.copy(measurementUnit = unit) }
-        syncRecordingNotification()
+        rideController.syncRecordingNotification()
     }
 
     fun setLoadOfflineMapsByDefault(enabled: Boolean) {
@@ -621,165 +363,24 @@ class TrailViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun onLocationPermissionResult(granted: Boolean) {
-        _uiState.update { it.copy(hasLocationPermission = granted) }
-        if (granted) {
-            locateAndScanCurrentPosition()
-        } else {
-            _uiState.update {
-                it.copy(
-                    locationUnavailableReason = "Location permission is required to scan trails near you, or choose a region manually."
-                )
-            }
-        }
-    }
+    fun syncLocationPermission(): Boolean = discoveryController.syncLocationPermission()
 
-    fun locateAndScanCurrentPosition(forceRefresh: Boolean = false) {
-        locateJob?.cancel()
-        locationLabelJob?.cancel()
-        locateJob = viewModelScope.launch {
-            _uiState.update {
-                it.copy(
-                    isLocating = true,
-                    locationUnavailableReason = null,
-                    trailErrorMessage = null
-                )
-            }
+    fun onLocationPermissionResult(
+        granted: Boolean,
+        triggerExploreScan: Boolean = true,
+        downloadOfflineAfter: Boolean = false
+    ) = discoveryController.onLocationPermissionResult(granted, triggerExploreScan, downloadOfflineAfter)
 
-            when (val result = locationProvider.getCurrentLocation(resolveLabel = false)) {
-                is DeviceLocationResult.Success -> {
-                    val place = LocationPlace(
-                        name = result.label,
-                        lat = result.lat,
-                        lon = result.lon,
-                        isCurrentGps = true
-                    )
-                    _uiState.update {
-                        it.copy(
-                            isLocating = false,
-                            activeLocation = place,
-                            hasLocationPermission = true,
-                            isCurrentAreaSavedOffline = isLocationSavedOffline(place, it.offlineRegions)
-                        )
-                    }
-                    scanTrailsAt(place.lat, place.lon, forceRefresh = forceRefresh)
-                    locationLabelJob = viewModelScope.launch {
-                        val resolvedLabel = locationProvider.reverseGeocodeLabel(place.lat, place.lon)
-                        if (resolvedLabel.isNotBlank() && resolvedLabel != place.name) {
-                            _uiState.update { state ->
-                                val current = state.activeLocation
-                                if (current != null &&
-                                    current.isCurrentGps &&
-                                    kotlin.math.abs(current.lat - place.lat) < 1e-5 &&
-                                    kotlin.math.abs(current.lon - place.lon) < 1e-5
-                                ) {
-                                    state.copy(activeLocation = current.copy(name = resolvedLabel))
-                                } else {
-                                    state
-                                }
-                            }
-                        }
-                    }
-                }
+    fun locateAndScanCurrentPosition(forceRefresh: Boolean = false) =
+        discoveryController.locateAndScanCurrentPosition(forceRefresh)
 
-                is DeviceLocationResult.PermissionMissing -> {
-                    _uiState.update {
-                        it.copy(
-                            isLocating = false,
-                            hasLocationPermission = false,
-                            locationUnavailableReason = "Enable location access to discover MTB trails within 20 miles."
-                        )
-                    }
-                }
+    fun downloadCurrentGpsRegionForOffline() =
+        discoveryController.locateAndDownloadCurrentPosition()
 
-                is DeviceLocationResult.Unavailable -> {
-                    _uiState.update {
-                        it.copy(
-                            isLocating = false,
-                            locationUnavailableReason = "Unable to acquire a GPS fix right now. Ensure device location is on or pick a riding area."
-                        )
-                    }
-                }
-            }
-        }
-    }
+    fun selectCustomLocation(place: LocationPlace) = discoveryController.selectCustomLocation(place)
+    fun refreshActiveLocationTrails() = discoveryController.refreshActiveLocationTrails()
 
-    fun selectCustomLocation(place: LocationPlace) {
-        locationLabelJob?.cancel()
-        _uiState.update {
-            it.copy(
-                activeLocation = place,
-                locationUnavailableReason = null,
-                isCurrentAreaSavedOffline = isLocationSavedOffline(place, it.offlineRegions),
-                searchQuery = "",
-                selectedDifficulty = null,
-                currentDestination = AppDestination.EXPLORE
-            )
-        }
-        scanTrailsAt(place.lat, place.lon)
-    }
-
-    fun refreshActiveLocationTrails() {
-        val active = _uiState.value.activeLocation
-        if (active != null) {
-            if (active.isCurrentGps && locationProvider.hasLocationPermission()) {
-                locateAndScanCurrentPosition(forceRefresh = true)
-            } else {
-                scanTrailsAt(active.lat, active.lon, forceRefresh = true)
-            }
-        } else if (locationProvider.hasLocationPermission()) {
-            locateAndScanCurrentPosition(forceRefresh = true)
-        }
-    }
-
-    private fun scanTrailsAt(lat: Double, lon: Double, forceRefresh: Boolean = false) {
-        trailScanJob?.cancel()
-        detailLoadJob?.cancel()
-        trailScanJob = viewModelScope.launch {
-            _uiState.update {
-                it.copy(
-                    isLoadingTrails = true,
-                    trailErrorMessage = null,
-                    selectedTrail = null,
-                    isLoadingTrailGeometry = false,
-                    isLoadingElevation = false
-                )
-            }
-
-            val result = trailRepository.fetchTrailsNear(lat, lon, forceRefresh = forceRefresh)
-            result.onSuccess { scan ->
-                _uiState.update { state ->
-                    val filtered = applyTrailFiltersAndSort(
-                        trails = scan.trails,
-                        query = state.searchQuery,
-                        difficulty = state.selectedDifficulty,
-                        sortOrder = state.sortOrder
-                    )
-                    state.copy(
-                        isLoadingTrails = false,
-                        trails = scan.trails,
-                        filteredTrails = filtered,
-                        isFromOfflineCache = scan.isFromOfflineCache,
-                        activeOfflineRegionName = scan.offlineRegionName,
-                        usedSingletrackFallback = scan.usedSingletrackFallback,
-                        trailErrorMessage = null
-                    )
-                }
-            }.onFailure { error ->
-                _uiState.update {
-                    it.copy(
-                        isLoadingTrails = false,
-                        trailErrorMessage = error.localizedMessage
-                            ?: "Could not reach OpenStreetMap Overpass servers. Check your connection or open an Offline Region."
-                    )
-                }
-            }
-        }
-    }
-
-    fun setViewMode(mode: TrailViewMode) {
-        _uiState.update { it.copy(viewMode = mode) }
-    }
+    fun setViewMode(mode: TrailViewMode) = _uiState.update { it.copy(viewMode = mode) }
 
     fun updateSearchQuery(query: String) {
         _uiState.update { state ->
@@ -824,118 +425,8 @@ class TrailViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun openTrailDetail(trail: Trail) {
-        detailLoadJob?.cancel()
-        val needsGeometry = trail.geometry.size < 2 && trail.routeSegments.none { it.size >= 2 }
-        val needsElevation = trail.elevationProfile == null
-
-        _uiState.update {
-            it.copy(
-                selectedTrail = trail,
-                isLoadingTrailGeometry = needsGeometry,
-                isLoadingElevation = needsElevation
-            )
-        }
-
-        if (!needsGeometry && !needsElevation) return
-
-        detailLoadJob = viewModelScope.launch {
-            try {
-                var targetTrail = trail
-                if (needsGeometry) {
-                    val geom = trailRepository.fetchTrailGeometry(trail)
-                    val updatedLength = if (trail.lengthMiles == null && geom.size >= 2) {
-                        GeoUtils.polylineLengthMiles(geom).takeIf { it >= 0.05 }
-                    } else {
-                        trail.lengthMiles
-                    }
-                    _uiState.update { state ->
-                        val currentSelected = state.selectedTrail
-                        if (currentSelected?.osmKey == trail.osmKey) {
-                            val enriched = currentSelected.copy(
-                                geometry = geom,
-                                routeSegments = if (geom.size >= 2) listOf(geom) else currentSelected.routeSegments,
-                                lengthMiles = updatedLength
-                            )
-                            targetTrail = enriched
-                            state.withEnrichedTrail(
-                                osmKey = enriched.osmKey,
-                                isLoadingTrailGeometry = false
-                            ) { enriched }
-                        } else {
-                            state.copy(isLoadingTrailGeometry = false)
-                        }
-                    }
-                }
-
-                val activeSelected = _uiState.value.selectedTrail
-                if (activeSelected?.osmKey == trail.osmKey) {
-                    targetTrail = activeSelected
-                }
-
-                if (targetTrail.elevationProfile == null) {
-                    val profile = trailRepository.fetchTrailElevation(targetTrail)
-                    if (profile != null) {
-                        _uiState.update { state ->
-                            state.withEnrichedTrail(
-                                osmKey = trail.osmKey,
-                                isLoadingElevation = false
-                            ) { item ->
-                                item.copy(
-                                    elevationProfile = profile,
-                                    elevationGainFeet = profile.elevationGainFeet
-                                )
-                            }
-                        }
-                    }
-                }
-            } finally {
-                _uiState.update { state ->
-                    if (state.selectedTrail?.osmKey == trail.osmKey) {
-                        state.copy(
-                            isLoadingTrailGeometry = false,
-                            isLoadingElevation = false
-                        )
-                    } else {
-                        state
-                    }
-                }
-            }
-        }
-    }
-
-    private fun MainUiState.withEnrichedTrail(
-        osmKey: String,
-        isLoadingTrailGeometry: Boolean = this.isLoadingTrailGeometry,
-        isLoadingElevation: Boolean = this.isLoadingElevation,
-        transform: (Trail) -> Trail
-    ): MainUiState {
-        val enrichItem: (Trail) -> Trail = { item ->
-            if (item.osmKey == osmKey) transform(item) else item
-        }
-        val updatedSelected = selectedTrail?.let { sel ->
-            if (sel.osmKey == osmKey) transform(sel) else sel
-        }
-        return copy(
-            selectedTrail = updatedSelected,
-            isLoadingTrailGeometry = isLoadingTrailGeometry,
-            isLoadingElevation = isLoadingElevation,
-            trails = trails.map(enrichItem),
-            filteredTrails = filteredTrails.map(enrichItem)
-        )
-    }
-
-    fun closeTrailDetail() {
-        detailLoadJob?.cancel()
-        _uiState.update {
-            it.copy(
-                selectedTrail = null,
-                isLoadingTrailGeometry = false,
-                isLoadingElevation = false
-            )
-        }
-    }
-
+    fun openTrailDetail(trail: Trail) = discoveryController.openTrailDetail(trail)
+    fun closeTrailDetail() = discoveryController.closeTrailDetail()
     fun openFullScreenMap(focusTrail: Trail? = null) {
         _uiState.update { state ->
             state.copy(
@@ -944,332 +435,28 @@ class TrailViewModel(application: Application) : AndroidViewModel(application) {
             )
         }
     }
+    fun closeFullScreenMap() = _uiState.update { it.copy(isFullScreenMap = false) }
 
-    fun closeFullScreenMap() {
-        _uiState.update { it.copy(isFullScreenMap = false) }
-    }
-
-    // Offline region operations
     fun downloadActiveRegionForOffline() {
         val location = _uiState.value.activeLocation ?: return
         downloadRegionForOffline(location.name, location.lat, location.lon)
     }
 
-    fun downloadRegionForOffline(name: String, lat: Double, lon: Double) {
-        if (offlineDownloadJob?.isActive == true || _uiState.value.isDownloadingRegion) return
-        _uiState.update {
-            it.copy(
-                isDownloadingRegion = true,
-                downloadingRegionName = name
-            )
-        }
-        offlineDownloadJob = viewModelScope.launch {
-            val result = trailRepository.downloadRegionForOffline(name, lat, lon)
-            result.onSuccess { region ->
-                _uiState.update {
-                    it.copy(
-                        isDownloadingRegion = false,
-                        downloadingRegionName = null,
-                        snackbarMessage = "Downloaded ${region.trailCount} trails in ${region.name} for offline use"
-                    )
-                }
-            }.onFailure { error ->
-                _uiState.update {
-                    it.copy(
-                        isDownloadingRegion = false,
-                        downloadingRegionName = null,
-                        snackbarMessage = "Offline download failed: ${error.localizedMessage ?: "Network error"}"
-                    )
-                }
-            }
-        }
-    }
+    fun downloadRegionForOffline(name: String, lat: Double, lon: Double) =
+        discoveryController.downloadRegionForOffline(name, lat, lon)
+    fun openOfflineRegion(region: OfflineRegion) = discoveryController.openOfflineRegion(region)
+    fun deleteOfflineRegion(regionId: String) = discoveryController.deleteOfflineRegion(regionId)
+    fun updatePlaceSearchQuery(query: String) = discoveryController.updatePlaceSearchQuery(query)
+    fun searchPlaces() = discoveryController.searchPlaces()
 
-    fun openOfflineRegion(region: OfflineRegion) {
-        trailScanJob?.cancel()
-        detailLoadJob?.cancel()
-        trailScanJob = viewModelScope.launch {
-            val place = LocationPlace(
-                name = region.name,
-                lat = region.centerLat,
-                lon = region.centerLon,
-                isCurrentGps = false
-            )
-            val trails = trailRepository.loadOfflineRegionTrails(
-                regionId = region.id,
-                referenceLat = region.centerLat,
-                referenceLon = region.centerLon
-            )
-            val currentState = _uiState.value
-            val sortedTrails = withContext(Dispatchers.Default) {
-                applyTrailFiltersAndSort(
-                    trails = trails,
-                    query = currentState.searchQuery,
-                    difficulty = currentState.selectedDifficulty,
-                    sortOrder = currentState.sortOrder
-                )
-            }
-            _uiState.update { state ->
-                val filtered = if (
-                    state.searchQuery == currentState.searchQuery &&
-                    state.selectedDifficulty == currentState.selectedDifficulty &&
-                    state.sortOrder == currentState.sortOrder
-                ) {
-                    sortedTrails
-                } else {
-                    applyTrailFiltersAndSort(
-                        trails = trails,
-                        query = state.searchQuery,
-                        difficulty = state.selectedDifficulty,
-                        sortOrder = state.sortOrder
-                    )
-                }
-                state.copy(
-                    currentDestination = AppDestination.EXPLORE,
-                    activeLocation = place,
-                    trails = trails,
-                    filteredTrails = filtered,
-                    isLoadingTrails = false,
-                    trailErrorMessage = null,
-                    isFromOfflineCache = true,
-                    activeOfflineRegionName = region.name,
-                    isCurrentAreaSavedOffline = true,
-                    selectedTrail = null,
-                    isLoadingTrailGeometry = false,
-                    isLoadingElevation = false
-                )
-            }
-        }
-    }
+    fun startRideForTrail(trail: Trail) = rideController.startRideForTrail(trail)
+    fun startRide(trailName: String? = null) = rideController.startRide(trailName)
+    fun pauseRide() = rideController.pauseRide()
+    fun resumeRide() = rideController.resumeRide()
+    fun discardRide() = rideController.discardRide()
+    fun finishAndSaveRide() = rideController.finishAndSaveRide()
 
-    fun deleteOfflineRegion(regionId: String) {
-        viewModelScope.launch {
-            trailRepository.deleteOfflineRegion(regionId)
-            var updatedDefaultId: String? = null
-            var defaultChanged = false
-            _uiState.update { state ->
-                if (state.defaultOfflineRegionId == regionId) {
-                    val nextDefault = state.offlineRegions.firstOrNull { it.id != regionId }?.id
-                    updatedDefaultId = nextDefault
-                    defaultChanged = true
-                    state.copy(
-                        defaultOfflineRegionId = nextDefault,
-                        snackbarMessage = "Offline region removed"
-                    )
-                } else {
-                    state.copy(snackbarMessage = "Offline region removed")
-                }
-            }
-            if (defaultChanged) {
-                appPreferences.defaultOfflineRegionId = updatedDefaultId
-            }
-        }
-    }
-
-    fun updatePlaceSearchQuery(query: String) {
-        placeSearchJob?.cancel()
-        val trimmed = query.trim()
-        if (trimmed.length < 2) {
-            _uiState.update {
-                it.copy(
-                    placeSearchQuery = query,
-                    placeSearchResults = emptyList(),
-                    isSearchingPlaces = false,
-                    placeSearchError = null
-                )
-            }
-            return
-        }
-
-        _uiState.update { it.copy(placeSearchQuery = query, placeSearchError = null) }
-        if (trimmed.length >= 3) {
-            placeSearchJob = viewModelScope.launch {
-                delay(300L)
-                executePlaceSearch(trimmed)
-            }
-        }
-    }
-
-    fun searchPlaces() {
-        val query = _uiState.value.placeSearchQuery.trim()
-        if (query.length < 2) return
-        placeSearchJob?.cancel()
-        placeSearchJob = viewModelScope.launch {
-            executePlaceSearch(query)
-        }
-    }
-
-    private suspend fun executePlaceSearch(query: String) {
-        _uiState.update { it.copy(isSearchingPlaces = true, placeSearchError = null) }
-        val res = trailRepository.searchPlaces(query)
-        res.onSuccess { places ->
-            if (_uiState.value.placeSearchQuery.trim().equals(query, ignoreCase = true)) {
-                _uiState.update {
-                    it.copy(
-                        isSearchingPlaces = false,
-                        placeSearchResults = places,
-                        placeSearchError = if (places.isEmpty()) "No matching locations found." else null
-                    )
-                }
-            } else {
-                _uiState.update { it.copy(isSearchingPlaces = false) }
-            }
-        }.onFailure { err ->
-            if (_uiState.value.placeSearchQuery.trim().equals(query, ignoreCase = true)) {
-                _uiState.update {
-                    it.copy(
-                        isSearchingPlaces = false,
-                        placeSearchError = err.localizedMessage ?: "Search failed"
-                    )
-                }
-            } else {
-                _uiState.update { it.copy(isSearchingPlaces = false) }
-            }
-        }
-    }
-
-    // Ride Recording & Health Connect / Google Fit Sync
-    fun startRideForTrail(trail: Trail) {
-        _uiState.update {
-            it.copy(
-                selectedTrail = null,
-                currentDestination = AppDestination.RIDE
-            )
-        }
-        if (_uiState.value.activeRide.status == RideRecordingStatus.IDLE) {
-            startRide(trailName = trail.name)
-        } else {
-            _uiState.update {
-                it.copy(snackbarMessage = "Finish or discard your current ride before starting a new one.")
-            }
-        }
-    }
-
-    fun startRide(trailName: String? = null) {
-        if (!locationProvider.hasLocationPermission()) {
-            _uiState.update {
-                it.copy(snackbarMessage = "Location permission is required to record your GPS ride.")
-            }
-            return
-        }
-        rideAccumulator.reset()
-        voiceCueAlertEngine.resetRideMilestones()
-        connectPairedSensorsIfPermitted()
-        val paired = bleSensorManager.sensorState.value.pairedSensor
-        val pairedHr = bleSensorManager.sensorState.value.pairedHrSensor
-        val now = System.currentTimeMillis()
-        _uiState.update { state ->
-            state.copy(
-                isRecordingScreenOpen = if (state.openRecordingScreenOnStart) true else state.isRecordingScreenOpen,
-                activeRide = ActiveRideMetrics(
-                    status = RideRecordingStatus.RECORDING,
-                    targetTrailName = trailName,
-                    startTimeMillis = now,
-                    sensorSourceLabel = paired?.name,
-                    hrSensorSourceLabel = pairedHr?.name
-                )
-            )
-        }
-        launchRideLoops()
-        syncGpxNavigationGpsLoop()
-        syncRecordingNotification()
-    }
-
-    fun pauseRide() {
-        rideTimerJob?.cancel()
-        rideGpsJob?.cancel()
-        _uiState.update { state ->
-            state.copy(
-                activeRide = state.activeRide.copy(
-                    status = RideRecordingStatus.PAUSED,
-                    currentSpeedMph = 0.0,
-                    currentCadenceRpm = null,
-                    currentHeartRateBpm = null
-                )
-            )
-        }
-        syncGpxNavigationGpsLoop()
-        syncRecordingNotification()
-    }
-
-    fun resumeRide() {
-        if (_uiState.value.activeRide.status != RideRecordingStatus.PAUSED) return
-        _uiState.update { state ->
-            state.copy(
-                activeRide = state.activeRide.copy(status = RideRecordingStatus.RECORDING)
-            )
-        }
-        launchRideLoops()
-        syncGpxNavigationGpsLoop()
-        syncRecordingNotification()
-    }
-
-    fun discardRide() {
-        rideTimerJob?.cancel()
-        rideGpsJob?.cancel()
-        rideAccumulator.reset()
-        voiceCueAlertEngine.resetRideMilestones()
-        if (!_uiState.value.gpxNavigation.isNavigating) {
-            voiceCueSpeaker.stop()
-        }
-        _uiState.update {
-            it.copy(
-                activeRide = ActiveRideMetrics(),
-                isRecordingScreenOpen = false,
-                snackbarMessage = "Ride discarded"
-            )
-        }
-        syncGpxNavigationGpsLoop()
-        RideRecordingService.stopNotification(getApplication())
-    }
-
-    fun finishAndSaveRide() {
-        val current = _uiState.value.activeRide
-        if (current.status == RideRecordingStatus.IDLE) return
-
-        rideTimerJob?.cancel()
-        rideGpsJob?.cancel()
-        voiceCueAlertEngine.resetRideMilestones()
-        if (!_uiState.value.gpxNavigation.isNavigating) {
-            voiceCueSpeaker.stop()
-        }
-
-        val ride = rideAccumulator.finishAndBuildRecordedRide(current)
-
-        _uiState.update {
-            it.copy(
-                activeRide = ActiveRideMetrics(),
-                isRecordingScreenOpen = false
-            )
-        }
-        syncGpxNavigationGpsLoop()
-        RideRecordingService.stopNotification(getApplication())
-
-        viewModelScope.launch {
-            rideRepository.saveRide(ride)
-            val state = _uiState.value
-            val willAutoHealthConnect = state.autoSyncToHealthConnect && state.healthConnectStatus.permissionsGranted
-
-            if (willAutoHealthConnect) {
-                syncRideToHealthConnect(ride)
-            } else {
-                val msg = if (state.healthConnectStatus.permissionsGranted) {
-                    "Ride saved!"
-                } else {
-                    "Ride saved! Connect Health Connect to sync with Google Fit."
-                }
-                _uiState.update { it.copy(snackbarMessage = msg) }
-            }
-        }
-    }
-
-    fun refreshHealthConnectStatus() {
-        viewModelScope.launch {
-            val status = healthConnectSyncManager.getStatus()
-            _uiState.update { it.copy(healthConnectStatus = status) }
-        }
-    }
-
+    fun refreshHealthConnectStatus() = rideController.refreshHealthConnectStatus()
     fun onHealthConnectPermissionsResult(granted: Set<String>) {
         refreshHealthConnectStatus()
         if (granted.containsAll(HealthConnectSyncManager.CORE_PERMISSIONS)) {
@@ -1288,245 +475,15 @@ class TrailViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(autoSyncToHealthConnect = enabled) }
     }
 
-    fun syncRideToHealthConnect(ride: RecordedRide) {
-        viewModelScope.launch {
-            _uiState.update { it.copy(syncingRideId = ride.id) }
-            val result = healthConnectSyncManager.syncRide(ride)
-            result.onSuccess { sessionId ->
-                rideRepository.markRideSynced(ride.id, sessionId)
-                _uiState.update {
-                    it.copy(
-                        syncingRideId = null,
-                        snackbarMessage = "Synced \"${ride.title}\" to Health Connect (Google Fit)"
-                    )
-                }
-            }.onFailure { err ->
-                refreshHealthConnectStatus()
-                _uiState.update {
-                    it.copy(
-                        syncingRideId = null,
-                        snackbarMessage = "Sync failed: ${err.localizedMessage ?: "Health Connect error"}"
-                    )
-                }
-            }
-        }
-    }
-
-    fun deleteRide(rideId: String) {
-        viewModelScope.launch {
-            rideRepository.deleteRide(rideId)
-            _uiState.update { it.copy(snackbarMessage = "Ride deleted") }
-        }
-    }
-
-    fun clearSnackbar() {
-        _uiState.update { it.copy(snackbarMessage = null) }
-    }
-
-    private fun launchRideLoops() {
-        rideTimerJob?.cancel()
-        rideGpsJob?.cancel()
-
-        rideTimerJob = viewModelScope.launch {
-            while (isActive) {
-                delay(1000L)
-                var didTick = false
-                _uiState.update { state ->
-                    if (state.activeRide.status == RideRecordingStatus.RECORDING) {
-                        didTick = true
-                        state.copy(
-                            activeRide = state.activeRide.copy(
-                                elapsedSeconds = state.activeRide.elapsedSeconds + 1L
-                            )
-                        )
-                    } else {
-                        state
-                    }
-                }
-                if (didTick) {
-                    syncRecordingNotification()
-                }
-            }
-        }
-
-        rideGpsJob = viewModelScope.launch {
-            rideTracker.trackLocationUpdates()
-                .catch { err ->
-                    _uiState.update {
-                        it.copy(snackbarMessage = "GPS tracking error: ${err.localizedMessage ?: "Unavailable"}")
-                    }
-                }
-                .collect { location ->
-                    processNewRideLocation(location)
-                }
-        }
-    }
-
-    private fun processBleSensorReading(reading: CscSensorReading) {
-        if (_uiState.value.activeRide.status != RideRecordingStatus.RECORDING) return
-        var updatedRideSnapshot: ActiveRideMetrics? = null
-        _uiState.update { state ->
-            val current = state.activeRide
-            if (current.status != RideRecordingStatus.RECORDING) return@update state
-            val updatedRide = rideAccumulator.applyCscReading(current, reading)
-            updatedRideSnapshot = updatedRide
-            state.copy(activeRide = updatedRide)
-        }
-        updatedRideSnapshot?.let { maybeSpeakDistanceMilestone(it) }
-    }
-
-    private fun processBleHrReading(reading: HrSensorReading) {
-        if (_uiState.value.activeRide.status != RideRecordingStatus.RECORDING) return
-        _uiState.update { state ->
-            val current = state.activeRide
-            if (current.status != RideRecordingStatus.RECORDING) return@update state
-            state.copy(activeRide = rideAccumulator.applyHrReading(current, reading))
-        }
-    }
-
-    private fun processNewRideLocation(location: Location) {
-        if (_uiState.value.activeRide.status != RideRecordingStatus.RECORDING) return
-        if (location.hasAccuracy() && location.accuracy > RideRecordingAccumulator.GPS_MAX_ACCURACY_METERS) return
-
-        val now = System.currentTimeMillis()
-        val usingWheelSensor = bleSensorManager.hasFreshWheelReading(now)
-        val freshCadence = bleSensorManager.getLatestFreshCadence(now)
-        val freshHeartRate = bleSensorManager.getLatestFreshHeartRate(now)
-        val freshWheelSpeedMps = if (usingWheelSensor) {
-            bleSensorManager.sensorState.value.liveSpeedMph?.let {
-                (it / RideRecordingAccumulator.MPS_TO_MPH).toFloat()
-            }
-        } else {
-            null
-        }
-
-        val delta = rideAccumulator.recordLocationSample(
-            fallbackLastPoint = _uiState.value.activeRide.points.lastOrNull(),
-            latitude = location.latitude,
-            longitude = location.longitude,
-            altitudeMeters = if (location.hasAltitude()) location.altitude else null,
-            gpsSpeedMps = if (location.hasSpeed()) location.speed else null,
-            freshWheelSpeedMps = freshWheelSpeedMps,
-            freshCadence = freshCadence,
-            freshHeartRate = freshHeartRate,
-            usingWheelSensor = usingWheelSensor,
-            nowMillis = now
-        )
-
-        var gpxTransition: Pair<GpxNavigationState, GpxNavigationState>? = null
-        var updatedRideSnapshot: ActiveRideMetrics? = null
-
-        _uiState.update { state ->
-            val current = state.activeRide
-            if (current.status != RideRecordingStatus.RECORDING) return@update state
-
-            val prevGpxNav = state.gpxNavigation
-            val nextGpxNav = if (prevGpxNav.isNavigating && prevGpxNav.track != null) {
-                val heading = if (location.hasBearing()) location.bearing else prevGpxNav.userHeadingDegrees
-                GpxNavigationEngine.updateNavigationProgress(
-                    previousState = prevGpxNav,
-                    track = prevGpxNav.track,
-                    userLat = location.latitude,
-                    userLon = location.longitude,
-                    userHeadingDegrees = heading
-                ).also { updated ->
-                    gpxTransition = prevGpxNav to updated
-                }
-            } else {
-                prevGpxNav
-            }
-
-            val updatedRide = rideAccumulator.applyLocationDelta(
-                current = current,
-                delta = delta,
-                usingWheelSensor = usingWheelSensor,
-                bleLiveSpeedMph = state.bleSensorState.liveSpeedMph
-            )
-            updatedRideSnapshot = updatedRide
-
-            state.copy(
-                gpxNavigation = nextGpxNav,
-                activeRide = updatedRide
-            )
-        }
-
-        updatedRideSnapshot?.let { maybeSpeakDistanceMilestone(it) }
-        gpxTransition?.let { (prev, next) -> maybeSpeakOffRouteAlert(prev, next) }
-    }
-
-    private fun maybeSpeakOffRouteAlert(
-        previousState: GpxNavigationState,
-        newState: GpxNavigationState
-    ) {
-        val currentState = _uiState.value
-        val cue = voiceCueAlertEngine.evaluateGpxNavigationCue(
-            offRouteAlertsEnabled = currentState.voiceCuesEnabled,
-            fullVoiceNavEnabled = currentState.gpxFullVoiceNavigationEnabled,
-            previousState = previousState,
-            newState = newState,
-            unit = currentState.measurementUnit
-        )
-        if (cue != null) {
-            voiceCueSpeaker.speak(cue.text, interrupt = cue.interrupt)
-        }
-    }
-
-    private fun maybeSpeakDistanceMilestone(rideMetrics: ActiveRideMetrics) {
-        val currentState = _uiState.value
-        val cue = voiceCueAlertEngine.evaluateDistanceMilestoneCue(
-            isEnabled = currentState.voiceCuesEnabled,
-            rideStatus = rideMetrics.status,
-            distanceMiles = rideMetrics.distanceMiles,
-            elapsedSeconds = rideMetrics.elapsedSeconds,
-            unit = currentState.measurementUnit
-        )
-        if (cue != null) {
-            voiceCueSpeaker.speak(cue, interrupt = false)
-        }
-    }
-
-    fun refreshRecordingNotification() {
-        syncRecordingNotification()
-    }
-
-    private fun observeNotificationActions() {
-        viewModelScope.launch {
-            RideRecordingNotificationBus.actions.collect { action ->
-                when (action) {
-                    RideNotificationAction.PAUSE -> pauseRide()
-                    RideNotificationAction.RESUME -> resumeRide()
-                    RideNotificationAction.FINISH -> finishAndSaveRide()
-                }
-            }
-        }
-    }
-
-    private fun syncRecordingNotification() {
-        val state = _uiState.value
-        val activeRide = state.activeRide
-        if (activeRide.status == RideRecordingStatus.IDLE) {
-            RideRecordingService.stopNotification(getApplication())
-        } else {
-            RideRecordingService.syncNotification(
-                context = getApplication(),
-                activeRide = activeRide,
-                measurementUnit = state.measurementUnit
-            )
-        }
-    }
+    fun syncRideToHealthConnect(ride: RecordedRide) = rideController.syncRideToHealthConnect(ride)
+    fun deleteRide(rideId: String) = rideController.deleteRide(rideId)
+    fun clearSnackbar() = _uiState.update { it.copy(snackbarMessage = null) }
+    fun refreshRecordingNotification() = rideController.syncRecordingNotification()
 
     override fun onCleared() {
-        rideTimerJob?.cancel()
-        rideGpsJob?.cancel()
-        gpxInitFixJob?.cancel()
-        gpxNavGpsJob?.cancel()
-        locateJob?.cancel()
-        trailScanJob?.cancel()
-        detailLoadJob?.cancel()
-        offlineDownloadJob?.cancel()
-        placeSearchJob?.cancel()
-        locationLabelJob?.cancel()
-        RideRecordingService.stopNotification(getApplication())
+        discoveryController.clear()
+        gpxController.clear()
+        rideController.clear()
         voiceCueSpeaker.release()
         bleSensorManager.release()
     }

@@ -9,7 +9,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
 
 @Database(
     entities = [OfflineRegionEntity::class, CachedTrailEntity::class, RideEntity::class],
-    version = 6,
+    version = 7,
     exportSchema = false
 )
 abstract class SingletrackDatabase : RoomDatabase() {
@@ -95,6 +95,12 @@ abstract class SingletrackDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_6_7 = object : Migration(6, 7) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_cached_trails_osmKey ON cached_trails(osmKey)")
+            }
+        }
+
         fun getInstance(context: Context): SingletrackDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -107,7 +113,8 @@ abstract class SingletrackDatabase : RoomDatabase() {
                         MIGRATION_2_3,
                         MIGRATION_3_4,
                         MIGRATION_4_5,
-                        MIGRATION_5_6
+                        MIGRATION_5_6,
+                        MIGRATION_6_7
                     )
                     .build()
                     .also { INSTANCE = it }

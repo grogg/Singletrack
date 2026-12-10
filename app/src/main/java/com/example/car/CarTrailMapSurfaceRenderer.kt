@@ -2,22 +2,14 @@ package com.example.car
 
 import android.content.Context
 import android.graphics.Canvas
-import android.graphics.Color
-import android.graphics.ColorMatrix
-import android.graphics.ColorMatrixColorFilter
-import android.graphics.DashPathEffect
-import android.graphics.Paint
-import android.graphics.Path
 import android.graphics.Rect
-import android.graphics.RectF
-import android.graphics.Typeface
 import android.os.Handler
 import android.os.Looper
 import androidx.car.app.SurfaceCallback
 import androidx.car.app.SurfaceContainer
 import com.example.data.remote.TopoTileLoader
-import com.example.data.repository.GeoUtils
 import com.example.data.repository.MapCameraState
+import com.example.data.repository.MapTileSpec
 import com.example.data.repository.WebMercatorUtils
 import com.example.domain.model.GeoPoint
 import com.example.domain.model.Trail
@@ -50,6 +42,7 @@ class CarTrailMapSurfaceRenderer(
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val painter = CarMapSurfacePainter()
 
     private var surfaceContainer: SurfaceContainer? = null
     private var visibleArea: Rect? = null
@@ -70,47 +63,7 @@ class CarTrailMapSurfaceRenderer(
     private var userAdjustedCamera: Boolean = false
     private var redrawScheduled: Boolean = false
     private var tileFetchJob: Job? = null
-
-    private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
-    private val gridPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE
-        strokeWidth = 1.5f
-    }
-    private val tilePaint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG)
-    private val darkTileFilter = ColorMatrixColorFilter(
-        ColorMatrix().apply { setScale(0.68f, 0.72f, 0.74f, 1f) }
-    )
-    private val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE
-        pathEffect = DashPathEffect(floatArrayOf(16f, 12f), 0f)
-    }
-    private val trailHaloPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE
-        strokeCap = Paint.Cap.ROUND
-        strokeJoin = Paint.Join.ROUND
-    }
-    private val trailCasingPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE
-        strokeCap = Paint.Cap.ROUND
-        strokeJoin = Paint.Join.ROUND
-    }
-    private val trailCorePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE
-        strokeCap = Paint.Cap.ROUND
-        strokeJoin = Paint.Join.ROUND
-    }
-    private val markerFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
-    private val markerStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
-    private val labelTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-    }
-    private val labelPillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
-    private val labelBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
-
-    private val reusablePath = Path()
-    private val reusableRectF = RectF()
-    private val tileDestRect = RectF()
-    private val reusableTextBounds = Rect()
+    private var activeTileFetchSpecs: Set<MapTileSpec> = emptySet()
 
     override fun onSurfaceAvailable(surfaceContainer: SurfaceContainer) {
         this.surfaceContainer = surfaceContainer
@@ -135,6 +88,7 @@ class CarTrailMapSurfaceRenderer(
             this.surfaceContainer = null
         }
         tileFetchJob?.cancel()
+        activeTileFetchSpecs = emptySet()
         mainHandler.removeCallbacks(drawRunnable)
         redrawScheduled = false
     }
@@ -309,6 +263,7 @@ class CarTrailMapSurfaceRenderer(
 
     fun release() {
         tileFetchJob?.cancel()
+        activeTileFetchSpecs = emptySet()
         mainHandler.removeCallbacks(drawRunnable)
         scope.cancel()
         surfaceContainer = null
@@ -388,15 +343,15 @@ class CarTrailMapSurfaceRenderer(
         val baseTilePx = CarMapMath.computeBaseTilePx(dpi)
         val scale = CarMapMath.densityScale(dpi)
 
-        bgPaint.color = if (isDarkMode) COLOR_BG_DARK else COLOR_BG_LIGHT
-        canvas.drawRect(0f, 0f, surfaceWidth.toFloat(), surfaceHeight.toFloat(), bgPaint)
-        drawFallbackTopoGrid(canvas, surfaceWidth, surfaceHeight, scale)
+        painter.bgPaint.color = if (isDarkMode) CarMapSurfacePainter.COLOR_BG_DARK else CarMapSurfacePainter.COLOR_BG_LIGHT
+        canvas.drawRect(0f, 0f, surfaceWidth.toFloat(), surfaceHeight.toFloat(), painter.bgPaint)
+        painter.drawFallbackTopoGrid(canvas, surfaceWidth, surfaceHeight, scale, isDarkMode)
 
         drawTopoTiles(canvas, surfaceWidth, surfaceHeight, pivotX, pivotY, baseTilePx)
 
         if (isDarkMode) {
-            bgPaint.color = COLOR_DARK_SCRIM
-            canvas.drawRect(0f, 0f, surfaceWidth.toFloat(), surfaceHeight.toFloat(), bgPaint)
+            painter.bgPaint.color = CarMapSurfacePainter.COLOR_DARK_SCRIM
+            canvas.drawRect(0f, 0f, surfaceWidth.toFloat(), surfaceHeight.toFloat(), painter.bgPaint)
         }
 
         val z = cameraState.zoom.toDouble()
@@ -406,9 +361,9 @@ class CarTrailMapSurfaceRenderer(
         if (CarTemplateHelpers.isValidCoordinate(originLat, originLon)) {
             val ox = CarMapMath.projectLon(originLon, z, cTileX, pivotX, baseTilePx)
             val oy = CarMapMath.projectLat(originLat, z, cTileY, pivotY, baseTilePx)
-            drawRangeCircle(canvas, originLat, originLon, 10.0, z, cTileX, cTileY, pivotX, pivotY, baseTilePx, scale)
+            painter.drawRangeCircle(canvas, originLat, originLon, 10.0, z, cTileX, cTileY, pivotX, pivotY, baseTilePx, scale, isDarkMode)
             if (hasLiveLocation) {
-                drawUserLocationDot(canvas, ox, oy, scale)
+                painter.drawUserLocationDot(canvas, ox, oy, scale)
             }
         }
 
@@ -419,29 +374,15 @@ class CarTrailMapSurfaceRenderer(
             if (trail.osmKey == selectedKey) {
                 selectedIdx = index + 1
             } else {
-                drawTrailOutline(canvas, trail, index + 1, false, z, cTileX, cTileY, pivotX, pivotY, baseTilePx, scale)
+                val segs = cachedPolylines[trail.osmKey] ?: CarMapMath.trailPolylines(trail)
+                painter.drawTrailOutline(canvas, trail, segs, index + 1, false, z, cTileX, cTileY, pivotX, pivotY, baseTilePx, scale, isDarkMode)
             }
         }
 
         if (selected != null) {
-            drawTrailOutline(canvas, selected, selectedIdx, true, z, cTileX, cTileY, pivotX, pivotY, baseTilePx, scale)
-            drawSelectedTrailBadge(canvas, selected, viewport, z, cTileX, cTileY, pivotX, pivotY, baseTilePx, scale)
-        }
-    }
-
-    private fun drawFallbackTopoGrid(canvas: Canvas, surfaceWidth: Int, surfaceHeight: Int, scale: Float) {
-        gridPaint.color = if (isDarkMode) COLOR_GRID_DARK else COLOR_GRID_LIGHT
-        gridPaint.strokeWidth = 1.2f * scale
-        val spacing = (56f * scale).coerceAtLeast(32f)
-        var x = spacing
-        while (x < surfaceWidth) {
-            canvas.drawLine(x, 0f, x, surfaceHeight.toFloat(), gridPaint)
-            x += spacing
-        }
-        var y = spacing
-        while (y < surfaceHeight) {
-            canvas.drawLine(0f, y, surfaceWidth.toFloat(), y, gridPaint)
-            y += spacing
+            val segs = cachedPolylines[selected.osmKey] ?: CarMapMath.trailPolylines(selected)
+            painter.drawTrailOutline(canvas, selected, segs, selectedIdx, true, z, cTileX, cTileY, pivotX, pivotY, baseTilePx, scale, isDarkMode)
+            painter.drawSelectedTrailBadge(canvas, selected, segs, viewport, z, cTileX, cTileY, pivotX, pivotY, baseTilePx, scale, isDarkMode)
         }
     }
 
@@ -467,8 +408,8 @@ class CarTrailMapSurfaceRenderer(
         val minY = floor(cTileY - pivotY / renderedTilePx).toInt().coerceAtLeast(0)
         val maxY = ceil(cTileY + (surfaceHeight - pivotY) / renderedTilePx).toInt().coerceAtMost(nInt - 1)
 
-        tilePaint.colorFilter = if (isDarkMode) darkTileFilter else null
-        val missingSpecs = ArrayList<Triple<Int, Int, Int>>(MAX_TILES_PER_BATCH)
+        painter.tilePaint.colorFilter = if (isDarkMode) painter.darkTileFilter else null
+        val missingSpecs = ArrayList<MapTileSpec>(MAX_TILES_PER_BATCH)
 
         for (ty in minY..maxY) {
             for (tx in minX..maxX) {
@@ -477,225 +418,34 @@ class CarTrailMapSurfaceRenderer(
                 if (cached != null && !cached.isRecycled) {
                     val left = pivotX + ((tx - cTileX) * renderedTilePx).toFloat()
                     val top = pivotY + ((ty - cTileY) * renderedTilePx).toFloat()
-                    tileDestRect.set(left, top, left + renderedTilePx + 0.75f, top + renderedTilePx + 0.75f)
-                    canvas.drawBitmap(cached, null, tileDestRect, tilePaint)
+                    painter.tileDestRect.set(left, top, left + renderedTilePx + 0.75f, top + renderedTilePx + 0.75f)
+                    canvas.drawBitmap(cached, null, painter.tileDestRect, painter.tilePaint)
                 } else if (tileLoader.shouldFetch(tileZoom, wrappedX, ty) && missingSpecs.size < MAX_TILES_PER_BATCH) {
-                    missingSpecs.add(Triple(tileZoom, wrappedX, ty))
+                    missingSpecs.add(MapTileSpec(tileZoom, wrappedX, ty))
                 }
             }
         }
 
-        if (missingSpecs.isNotEmpty() && tileFetchJob?.isActive != true) {
-            tileFetchJob = scope.launch {
-                val loadedAny = coroutineScope {
-                    missingSpecs.map { (tz, tx, ty) ->
-                        async { tileLoader.loadTileAndroidBitmap(tz, tx, ty) != null }
-                    }.awaitAll().any { it }
-                }
-                if (loadedAny) scheduleRedraw()
-            }
-        }
-    }
-
-    private fun drawRangeCircle(
-        canvas: Canvas,
-        centerLat: Double,
-        centerLon: Double,
-        radiusMiles: Double,
-        z: Double,
-        cTileX: Double,
-        cTileY: Double,
-        pivotX: Float,
-        pivotY: Float,
-        baseTilePx: Float,
-        scale: Float
-    ) {
-        val latRad = Math.toRadians(centerLat)
-        val lonRad = Math.toRadians(centerLon)
-        val angDist = radiusMiles / GeoUtils.EARTH_RADIUS_MILES
-        reusablePath.reset()
-        val steps = 48
-        for (i in 0..steps) {
-            val bearing = 2.0 * Math.PI * i / steps
-            val destLat = Math.asin(
-                Math.sin(latRad) * Math.cos(angDist) +
-                    Math.cos(latRad) * Math.sin(angDist) * Math.cos(bearing)
-            )
-            val destLon = lonRad + Math.atan2(
-                Math.sin(bearing) * Math.sin(angDist) * Math.cos(latRad),
-                Math.cos(angDist) - Math.sin(latRad) * Math.sin(destLat)
-            )
-            val px = CarMapMath.projectLon(Math.toDegrees(destLon), z, cTileX, pivotX, baseTilePx)
-            val py = CarMapMath.projectLat(Math.toDegrees(destLat), z, cTileY, pivotY, baseTilePx)
-            if (i == 0) reusablePath.moveTo(px, py) else reusablePath.lineTo(px, py)
-        }
-        ringPaint.color = if (isDarkMode) 0x4480CBC4 else 0x442E7D32
-        ringPaint.strokeWidth = 2f * scale
-        canvas.drawPath(reusablePath, ringPaint)
-    }
-
-    private fun drawUserLocationDot(canvas: Canvas, x: Float, y: Float, scale: Float) {
-        markerFillPaint.color = 0x381E88E5
-        canvas.drawCircle(x, y, 18f * scale, markerFillPaint)
-        markerFillPaint.color = Color.WHITE
-        canvas.drawCircle(x, y, 9.5f * scale, markerFillPaint)
-        markerFillPaint.color = 0xFF1E88E5.toInt()
-        canvas.drawCircle(x, y, 6.5f * scale, markerFillPaint)
-    }
-
-    private fun drawTrailOutline(
-        canvas: Canvas,
-        trail: Trail,
-        indexNumber: Int,
-        isSelected: Boolean,
-        z: Double,
-        cTileX: Double,
-        cTileY: Double,
-        pivotX: Float,
-        pivotY: Float,
-        baseTilePx: Float,
-        scale: Float
-    ) {
-        val segments = cachedPolylines[trail.osmKey] ?: CarMapMath.trailPolylines(trail)
-        val coreColor = if (isSelected) {
-            COLOR_SELECTED_ORANGE
-        } else {
-            CarMapMath.difficultyColor(trail.difficulty, isDarkMode)
-        }
-
-        if (segments.isNotEmpty()) {
-            reusablePath.reset()
-            for (segment in segments) {
-                var started = false
-                for (pt in segment) {
-                    val px = CarMapMath.projectLon(pt.lon, z, cTileX, pivotX, baseTilePx)
-                    val py = CarMapMath.projectLat(pt.lat, z, cTileY, pivotY, baseTilePx)
-                    if (!started) {
-                        reusablePath.moveTo(px, py)
-                        started = true
-                    } else {
-                        reusablePath.lineTo(px, py)
+        if (missingSpecs.isNotEmpty()) {
+            val nextSet = missingSpecs.toSet()
+            if (tileFetchJob?.isActive != true || activeTileFetchSpecs != nextSet) {
+                tileFetchJob?.cancel()
+                activeTileFetchSpecs = nextSet
+                tileFetchJob = scope.launch {
+                    val loadedAny = coroutineScope {
+                        missingSpecs.map { spec ->
+                            async { tileLoader.loadTileAndroidBitmap(spec.z, spec.x, spec.y) != null }
+                        }.awaitAll().any { it }
                     }
+                    activeTileFetchSpecs = emptySet()
+                    if (loadedAny) scheduleRedraw()
                 }
             }
-
-            if (isSelected) {
-                trailHaloPaint.color = COLOR_SELECTED_ORANGE_GLOW
-                trailHaloPaint.strokeWidth = 18f * scale
-                canvas.drawPath(reusablePath, trailHaloPaint)
-
-                trailCasingPaint.color = if (isDarkMode) 0xFF101513.toInt() else Color.WHITE
-                trailCasingPaint.strokeWidth = 10f * scale
-                canvas.drawPath(reusablePath, trailCasingPaint)
-
-                trailCorePaint.color = coreColor
-                trailCorePaint.strokeWidth = 6f * scale
-                canvas.drawPath(reusablePath, trailCorePaint)
-            } else {
-                trailCasingPaint.color = if (isDarkMode) 0xD9101513.toInt() else 0xE6FFFFFF.toInt()
-                trailCasingPaint.strokeWidth = 5.5f * scale
-                canvas.drawPath(reusablePath, trailCasingPaint)
-
-                trailCorePaint.color = coreColor
-                trailCorePaint.strokeWidth = 3.2f * scale
-                canvas.drawPath(reusablePath, trailCorePaint)
-            }
         }
-
-        if (CarTemplateHelpers.isValidCoordinate(trail.centerLat, trail.centerLon)) {
-            val anchorPt = segments.firstOrNull()?.firstOrNull() ?: GeoPoint(trail.centerLat, trail.centerLon)
-            val mx = CarMapMath.projectLon(anchorPt.lon, z, cTileX, pivotX, baseTilePx)
-            val my = CarMapMath.projectLat(anchorPt.lat, z, cTileY, pivotY, baseTilePx)
-
-            if (isSelected) {
-                markerFillPaint.color = COLOR_SELECTED_ORANGE_GLOW
-                canvas.drawCircle(mx, my, 18f * scale, markerFillPaint)
-                markerFillPaint.color = coreColor
-                canvas.drawCircle(mx, my, 11f * scale, markerFillPaint)
-                markerStrokePaint.color = Color.WHITE
-                markerStrokePaint.strokeWidth = 2.6f * scale
-                canvas.drawCircle(mx, my, 11f * scale, markerStrokePaint)
-            } else {
-                markerFillPaint.color = coreColor
-                canvas.drawCircle(mx, my, 7.5f * scale, markerFillPaint)
-                markerStrokePaint.color = Color.WHITE
-                markerStrokePaint.strokeWidth = 1.8f * scale
-                canvas.drawCircle(mx, my, 7.5f * scale, markerStrokePaint)
-            }
-
-            if (isSelected || indexNumber <= 9) {
-                labelTextPaint.color = Color.WHITE
-                labelTextPaint.textSize = (if (isSelected) 11.5f else 9f) * scale
-                labelTextPaint.textAlign = Paint.Align.CENTER
-                val numStr = indexNumber.toString()
-                labelTextPaint.getTextBounds(numStr, 0, numStr.length, reusableTextBounds)
-                canvas.drawText(numStr, mx, my + reusableTextBounds.height() / 2f, labelTextPaint)
-            }
-        }
-    }
-
-    private fun drawSelectedTrailBadge(
-        canvas: Canvas,
-        trail: Trail,
-        viewport: Rect,
-        z: Double,
-        cTileX: Double,
-        cTileY: Double,
-        pivotX: Float,
-        pivotY: Float,
-        baseTilePx: Float,
-        scale: Float
-    ) {
-        val label = trail.name.trim().ifBlank { "MTB Trail" }
-        val anchor = CarMapMath.trailCenterPoint(trail, cachedPolylines[trail.osmKey]) ?: return
-        val ax = CarMapMath.projectLon(anchor.lon, z, cTileX, pivotX, baseTilePx)
-        val ay = CarMapMath.projectLat(anchor.lat, z, cTileY, pivotY, baseTilePx)
-
-        labelTextPaint.textSize = 14f * scale
-        labelTextPaint.textAlign = Paint.Align.LEFT
-        val padH = 12f * scale
-        val padV = 7f * scale
-        val textW = labelTextPaint.measureText(label)
-        val fm = labelTextPaint.fontMetrics
-        val textH = fm.descent - fm.ascent
-        val pillW = textW + padH * 2f
-        val pillH = textH + padV * 2f
-
-        val minLeft = viewport.left + 8f * scale
-        val maxLeft = (viewport.right - pillW - 8f * scale).coerceAtLeast(minLeft)
-        val pillLeft = (ax - pillW / 2f).coerceIn(minLeft, maxLeft)
-        val minTop = viewport.top + 8f * scale
-        val maxTop = (viewport.bottom - pillH - 8f * scale).coerceAtLeast(minTop)
-        val preferredTop = ay - pillH - 18f * scale
-        val pillTop = if (preferredTop >= minTop) {
-            preferredTop.coerceAtMost(maxTop)
-        } else {
-            (ay + 18f * scale).coerceIn(minTop, maxTop)
-        }
-
-        reusableRectF.set(pillLeft, pillTop, pillLeft + pillW, pillTop + pillH)
-        val corner = pillH / 2f
-
-        labelPillPaint.color = if (isDarkMode) 0xEB18201E.toInt() else 0xF2FFFFFF.toInt()
-        canvas.drawRoundRect(reusableRectF, corner, corner, labelPillPaint)
-
-        labelBorderPaint.color = COLOR_SELECTED_ORANGE
-        labelBorderPaint.strokeWidth = 2.2f * scale
-        canvas.drawRoundRect(reusableRectF, corner, corner, labelBorderPaint)
-
-        labelTextPaint.color = if (isDarkMode) Color.WHITE else 0xFF1A211E.toInt()
-        canvas.drawText(label, pillLeft + padH, pillTop + padV - fm.ascent, labelTextPaint)
     }
 
     companion object {
         private const val MAX_TILES_PER_BATCH = 8
-        private const val COLOR_BG_LIGHT = 0xFFECE8DD.toInt()
-        private const val COLOR_BG_DARK = 0xFF141A18.toInt()
-        private const val COLOR_GRID_LIGHT = 0xFFD9D3C5.toInt()
-        private const val COLOR_GRID_DARK = 0xFF212C28.toInt()
-        private const val COLOR_DARK_SCRIM = 0x33000000
-        private const val COLOR_SELECTED_ORANGE = 0xFFFF6D00.toInt()
-        private const val COLOR_SELECTED_ORANGE_GLOW = 0x59FF6D00
 
         internal fun computeRightSideViewport(
             surfaceWidth: Int,

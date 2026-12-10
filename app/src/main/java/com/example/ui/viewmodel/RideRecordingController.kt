@@ -1,0 +1,385 @@
+package com.example.ui.viewmodel
+
+import android.app.Application
+import android.location.Location
+import com.example.data.audio.VoiceCueAlertEngine
+import com.example.data.audio.VoiceCueSpeaker
+import com.example.data.bluetooth.BleCyclingSensorManager
+import com.example.data.bluetooth.CscSensorReading
+import com.example.data.bluetooth.HrSensorReading
+import com.example.data.health.HealthConnectSyncManager
+import com.example.data.location.LocationProvider
+import com.example.data.location.RideRecordingService
+import com.example.data.location.RideTracker
+import com.example.data.repository.GpxNavigationEngine
+import com.example.data.repository.RideRepository
+import com.example.domain.model.ActiveRideMetrics
+import com.example.domain.model.GpxNavigationState
+import com.example.domain.model.RecordedRide
+import com.example.domain.model.RideRecordingStatus
+import com.example.domain.model.Trail
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+
+internal class RideRecordingController(
+    private val application: Application,
+    private val scope: CoroutineScope,
+    private val uiState: MutableStateFlow<MainUiState>,
+    private val rideRepository: RideRepository,
+    private val locationProvider: LocationProvider,
+    private val rideTracker: RideTracker,
+    private val bleSensorManager: BleCyclingSensorManager,
+    private val healthConnectSyncManager: HealthConnectSyncManager,
+    private val voiceCueAlertEngine: VoiceCueAlertEngine,
+    private val voiceCueSpeaker: VoiceCueSpeaker,
+    private val onConnectPairedSensors: () -> Unit,
+    private val onSyncGpxGpsLoop: () -> Unit,
+    private val onGpxTransitionDuringRide: (GpxNavigationState, GpxNavigationState) -> Unit
+) {
+    private var rideTimerJob: Job? = null
+    private var rideGpsJob: Job? = null
+    private val rideAccumulator = RideRecordingAccumulator()
+
+    fun startRideForTrail(trail: Trail) {
+        uiState.update {
+            it.copy(
+                selectedTrail = null,
+                currentDestination = AppDestination.RIDE
+            )
+        }
+        if (uiState.value.activeRide.status == RideRecordingStatus.IDLE) {
+            startRide(trailName = trail.name)
+        } else {
+            uiState.update {
+                it.copy(snackbarMessage = "Finish or discard your current ride before starting a new one.")
+            }
+        }
+    }
+
+    fun startRide(trailName: String? = null) {
+        if (!locationProvider.hasLocationPermission()) {
+            uiState.update {
+                it.copy(snackbarMessage = "Location permission is required to record your GPS ride.")
+            }
+            return
+        }
+        rideAccumulator.reset()
+        voiceCueAlertEngine.resetRideMilestones()
+        onConnectPairedSensors()
+        val paired = bleSensorManager.sensorState.value.pairedSensor
+        val pairedHr = bleSensorManager.sensorState.value.pairedHrSensor
+        val now = System.currentTimeMillis()
+        uiState.update { state ->
+            state.copy(
+                isRecordingScreenOpen = if (state.openRecordingScreenOnStart) true else state.isRecordingScreenOpen,
+                activeRide = ActiveRideMetrics(
+                    status = RideRecordingStatus.RECORDING,
+                    targetTrailName = trailName,
+                    startTimeMillis = now,
+                    sensorSourceLabel = paired?.name,
+                    hrSensorSourceLabel = pairedHr?.name
+                )
+            )
+        }
+        launchRideLoops()
+        onSyncGpxGpsLoop()
+        syncRecordingNotification()
+    }
+
+    fun pauseRide() {
+        rideTimerJob?.cancel()
+        rideGpsJob?.cancel()
+        uiState.update { state ->
+            state.copy(
+                activeRide = state.activeRide.copy(
+                    status = RideRecordingStatus.PAUSED,
+                    currentSpeedMph = 0.0,
+                    currentCadenceRpm = null,
+                    currentHeartRateBpm = null
+                )
+            )
+        }
+        onSyncGpxGpsLoop()
+        syncRecordingNotification()
+    }
+
+    fun resumeRide() {
+        if (uiState.value.activeRide.status != RideRecordingStatus.PAUSED) return
+        uiState.update { state ->
+            state.copy(
+                activeRide = state.activeRide.copy(status = RideRecordingStatus.RECORDING)
+            )
+        }
+        launchRideLoops()
+        onSyncGpxGpsLoop()
+        syncRecordingNotification()
+    }
+
+    fun discardRide() {
+        rideTimerJob?.cancel()
+        rideGpsJob?.cancel()
+        rideAccumulator.reset()
+        voiceCueAlertEngine.resetRideMilestones()
+        if (!uiState.value.gpxNavigation.isNavigating) {
+            voiceCueSpeaker.stop()
+        }
+        uiState.update {
+            it.copy(
+                activeRide = ActiveRideMetrics(),
+                isRecordingScreenOpen = false,
+                snackbarMessage = "Ride discarded"
+            )
+        }
+        onSyncGpxGpsLoop()
+        RideRecordingService.stopNotification(application)
+    }
+
+    fun finishAndSaveRide() {
+        val current = uiState.value.activeRide
+        if (current.status == RideRecordingStatus.IDLE) return
+
+        rideTimerJob?.cancel()
+        rideGpsJob?.cancel()
+        voiceCueAlertEngine.resetRideMilestones()
+        if (!uiState.value.gpxNavigation.isNavigating) {
+            voiceCueSpeaker.stop()
+        }
+
+        val ride = rideAccumulator.finishAndBuildRecordedRide(current)
+
+        uiState.update {
+            it.copy(
+                activeRide = ActiveRideMetrics(),
+                isRecordingScreenOpen = false
+            )
+        }
+        onSyncGpxGpsLoop()
+        RideRecordingService.stopNotification(application)
+
+        scope.launch {
+            rideRepository.saveRide(ride)
+            val state = uiState.value
+            val willAutoHealthConnect = state.autoSyncToHealthConnect && state.healthConnectStatus.permissionsGranted
+
+            if (willAutoHealthConnect) {
+                syncRideToHealthConnect(ride)
+            } else {
+                val msg = if (state.healthConnectStatus.permissionsGranted) {
+                    "Ride saved!"
+                } else {
+                    "Ride saved! Connect Health Connect to sync with Google Fit."
+                }
+                uiState.update { it.copy(snackbarMessage = msg) }
+            }
+        }
+    }
+
+    fun refreshHealthConnectStatus() {
+        scope.launch {
+            val status = healthConnectSyncManager.getStatus()
+            uiState.update { it.copy(healthConnectStatus = status) }
+        }
+    }
+
+    fun syncRideToHealthConnect(ride: RecordedRide) {
+        scope.launch {
+            uiState.update { it.copy(syncingRideId = ride.id) }
+            val result = healthConnectSyncManager.syncRide(ride)
+            result.onSuccess { sessionId ->
+                rideRepository.markRideSynced(ride.id, sessionId)
+                uiState.update {
+                    it.copy(
+                        syncingRideId = null,
+                        snackbarMessage = "Synced \"${ride.title}\" to Health Connect (Google Fit)"
+                    )
+                }
+            }.onFailure { err ->
+                refreshHealthConnectStatus()
+                uiState.update {
+                    it.copy(
+                        syncingRideId = null,
+                        snackbarMessage = "Sync failed: ${err.localizedMessage ?: "Health Connect error"}"
+                    )
+                }
+            }
+        }
+    }
+
+    fun deleteRide(rideId: String) {
+        scope.launch {
+            rideRepository.deleteRide(rideId)
+            uiState.update { it.copy(snackbarMessage = "Ride deleted") }
+        }
+    }
+
+    fun processBleSensorReading(reading: CscSensorReading) {
+        if (uiState.value.activeRide.status != RideRecordingStatus.RECORDING) return
+        var updatedRideSnapshot: ActiveRideMetrics? = null
+        uiState.update { state ->
+            val current = state.activeRide
+            if (current.status != RideRecordingStatus.RECORDING) return@update state
+            val updatedRide = rideAccumulator.applyCscReading(current, reading)
+            updatedRideSnapshot = updatedRide
+            state.copy(activeRide = updatedRide)
+        }
+        updatedRideSnapshot?.let { maybeSpeakDistanceMilestone(it) }
+    }
+
+    fun processBleHrReading(reading: HrSensorReading) {
+        if (uiState.value.activeRide.status != RideRecordingStatus.RECORDING) return
+        uiState.update { state ->
+            val current = state.activeRide
+            if (current.status != RideRecordingStatus.RECORDING) return@update state
+            state.copy(activeRide = rideAccumulator.applyHrReading(current, reading))
+        }
+    }
+
+    fun syncRecordingNotification() {
+        val state = uiState.value
+        val activeRide = state.activeRide
+        if (activeRide.status == RideRecordingStatus.IDLE) {
+            RideRecordingService.stopNotification(application)
+        } else {
+            RideRecordingService.syncNotification(
+                context = application,
+                activeRide = activeRide,
+                measurementUnit = state.measurementUnit
+            )
+        }
+    }
+
+    fun clear() {
+        rideTimerJob?.cancel()
+        rideGpsJob?.cancel()
+        RideRecordingService.stopNotification(application)
+    }
+
+    private fun launchRideLoops() {
+        rideTimerJob?.cancel()
+        rideGpsJob?.cancel()
+
+        rideTimerJob = scope.launch {
+            while (isActive) {
+                delay(1000L)
+                var didTick = false
+                uiState.update { state ->
+                    if (state.activeRide.status == RideRecordingStatus.RECORDING) {
+                        didTick = true
+                        state.copy(
+                            activeRide = state.activeRide.copy(
+                                elapsedSeconds = state.activeRide.elapsedSeconds + 1L
+                            )
+                        )
+                    } else {
+                        state
+                    }
+                }
+                if (didTick) {
+                    syncRecordingNotification()
+                }
+            }
+        }
+
+        rideGpsJob = scope.launch {
+            rideTracker.trackLocationUpdates()
+                .catch { err ->
+                    uiState.update {
+                        it.copy(snackbarMessage = "GPS tracking error: ${err.localizedMessage ?: "Unavailable"}")
+                    }
+                }
+                .collect { location ->
+                    processNewRideLocation(location)
+                }
+        }
+    }
+
+    private fun processNewRideLocation(location: Location) {
+        if (uiState.value.activeRide.status != RideRecordingStatus.RECORDING) return
+        if (location.hasAccuracy() && location.accuracy > RideRecordingAccumulator.GPS_MAX_ACCURACY_METERS) return
+
+        val now = System.currentTimeMillis()
+        val usingWheelSensor = bleSensorManager.hasFreshWheelReading(now)
+        val freshCadence = bleSensorManager.getLatestFreshCadence(now)
+        val freshHeartRate = bleSensorManager.getLatestFreshHeartRate(now)
+        val freshWheelSpeedMps = if (usingWheelSensor) {
+            bleSensorManager.sensorState.value.liveSpeedMph?.let {
+                (it / RideRecordingAccumulator.MPS_TO_MPH).toFloat()
+            }
+        } else {
+            null
+        }
+
+        val delta = rideAccumulator.recordLocationSample(
+            fallbackLastPoint = uiState.value.activeRide.points.lastOrNull(),
+            latitude = location.latitude,
+            longitude = location.longitude,
+            altitudeMeters = if (location.hasAltitude()) location.altitude else null,
+            gpsSpeedMps = if (location.hasSpeed()) location.speed else null,
+            freshWheelSpeedMps = freshWheelSpeedMps,
+            freshCadence = freshCadence,
+            freshHeartRate = freshHeartRate,
+            usingWheelSensor = usingWheelSensor,
+            nowMillis = now
+        )
+
+        var gpxTransition: Pair<GpxNavigationState, GpxNavigationState>? = null
+        var updatedRideSnapshot: ActiveRideMetrics? = null
+
+        uiState.update { state ->
+            val current = state.activeRide
+            if (current.status != RideRecordingStatus.RECORDING) return@update state
+
+            val prevGpxNav = state.gpxNavigation
+            val nextGpxNav = if (prevGpxNav.isNavigating && prevGpxNav.track != null) {
+                val heading = if (location.hasBearing()) location.bearing else prevGpxNav.userHeadingDegrees
+                GpxNavigationEngine.updateNavigationProgress(
+                    previousState = prevGpxNav,
+                    track = prevGpxNav.track,
+                    userLat = location.latitude,
+                    userLon = location.longitude,
+                    userHeadingDegrees = heading
+                ).also { updated ->
+                    gpxTransition = prevGpxNav to updated
+                }
+            } else {
+                prevGpxNav
+            }
+
+            val updatedRide = rideAccumulator.applyLocationDelta(
+                current = current,
+                delta = delta,
+                usingWheelSensor = usingWheelSensor,
+                bleLiveSpeedMph = state.bleSensorState.liveSpeedMph
+            )
+            updatedRideSnapshot = updatedRide
+
+            state.copy(
+                gpxNavigation = nextGpxNav,
+                activeRide = updatedRide
+            )
+        }
+
+        updatedRideSnapshot?.let { maybeSpeakDistanceMilestone(it) }
+        gpxTransition?.let { (prev, next) -> onGpxTransitionDuringRide(prev, next) }
+    }
+
+    private fun maybeSpeakDistanceMilestone(rideMetrics: ActiveRideMetrics) {
+        val currentState = uiState.value
+        val cue = voiceCueAlertEngine.evaluateDistanceMilestoneCue(
+            isEnabled = currentState.voiceCuesEnabled,
+            rideStatus = rideMetrics.status,
+            distanceMiles = rideMetrics.distanceMiles,
+            elapsedSeconds = rideMetrics.elapsedSeconds,
+            unit = currentState.measurementUnit
+        )
+        if (cue != null) {
+            voiceCueSpeaker.speak(cue, interrupt = false)
+        }
+    }
+}

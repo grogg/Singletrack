@@ -205,6 +205,111 @@ class TrailQueryOptimizationTest {
         assertTrue(euDreselIdx in 0 until euTaiwanIdx)
     }
 
+    @Test
+    fun trailRepository_downgradesOnRealTier1TimeoutAndCompletesWithinBudget() = runBlocking {
+        val hangingGeomOverpass = object : OverpassService {
+            override suspend fun query(url: String, query: String): OverpassResponse {
+                if (query.contains("out geom qt;")) {
+                    delay(12_000L)
+                    return OverpassResponse()
+                }
+                val elements = (1L..5L).map { id ->
+                    OverpassElement(
+                        type = "way",
+                        id = id,
+                        center = OverpassCenter(38.5733 + id * 0.002, -109.5498),
+                        tags = mapOf("name" to "Timed Fallback Trail $id", "mtb:scale" to "2")
+                    )
+                }
+                return OverpassResponse(elements = elements)
+            }
+        }
+
+        val repo = TrailRepository(
+            offlineTrailDao = FakeOfflineTrailDao(),
+            overpassService = hangingGeomOverpass,
+            photonService = emptyPhotonService(),
+            nominatimService = emptyNominatimService(),
+            mirrorTracker = OverpassMirrorTracker(),
+            caches = TrailRepositoryCaches()
+        )
+
+        val result = repo.fetchTrailsNear(38.5733, -109.5498, timeoutBudgetMs = 4_800L)
+        assertTrue("Expected timeout downgrade to succeed, got $result", result.isSuccess)
+        assertEquals(5, result.getOrThrow().trails.size)
+    }
+
+    @Test
+    fun overpassQueryBuilder_fallbackQueryIncludesUnpavedPathsBridlewaysAndCycleways() {
+        val fallback = OverpassQueryBuilder.buildSingletrackFallbackQuery(
+            lat = 40.0150,
+            lon = -105.2705,
+            includeGeometry = false
+        )
+        assertTrue(fallback.contains("out tags center qt;"))
+        assertTrue(fallback.contains("\"highway\"=\"path\""))
+        assertTrue(fallback.contains("\"highway\"=\"track\""))
+        assertTrue(fallback.contains("\"highway\"=\"bridleway\""))
+        assertTrue(fallback.contains("\"highway\"=\"cycleway\""))
+        assertTrue(fallback.contains("\"highway\"=\"footway\""))
+    }
+
+    @Test
+    fun trailRepository_downgradesFallbackGeometryToCenterQueryInsteadOfReturningEmpty() = runBlocking {
+        val fallbackOverpass = object : OverpassService {
+            override suspend fun query(url: String, query: String): OverpassResponse {
+                if (query.contains("out geom qt;") && query.contains("\"highway\"=\"track\"")) {
+                    throw SocketTimeoutException("Fallback geom timed out")
+                }
+                if (query.contains("\"highway\"=\"track\"")) {
+                    return OverpassResponse(
+                        elements = listOf(
+                            OverpassElement(
+                                type = "way",
+                                id = 901L,
+                                center = OverpassCenter(40.020, -105.280),
+                                tags = mapOf(
+                                    "name" to "Marshall Mesa Fire Road",
+                                    "highway" to "track",
+                                    "surface" to "dirt"
+                                )
+                            ),
+                            OverpassElement(
+                                type = "way",
+                                id = 902L,
+                                center = OverpassCenter(40.024, -105.285),
+                                tags = mapOf(
+                                    "name" to "Coal Creek Trail",
+                                    "highway" to "cycleway",
+                                    "surface" to "gravel"
+                                )
+                            )
+                        )
+                    )
+                }
+                // Primary MTB returns empty so singletrack fallback triggers
+                return OverpassResponse(elements = emptyList())
+            }
+        }
+
+        val repo = TrailRepository(
+            offlineTrailDao = FakeOfflineTrailDao(),
+            overpassService = fallbackOverpass,
+            photonService = emptyPhotonService(),
+            nominatimService = emptyNominatimService(),
+            mirrorTracker = OverpassMirrorTracker(),
+            caches = TrailRepositoryCaches()
+        )
+
+        val result = repo.fetchTrailsNear(40.0150, -105.2705, timeoutBudgetMs = 12_000L)
+        assertTrue(result.isSuccess)
+        val scan = result.getOrThrow()
+        assertTrue(scan.usedSingletrackFallback)
+        assertEquals(2, scan.trails.size)
+        assertTrue(scan.trails.any { it.name == "Marshall Mesa Fire Road" })
+        assertTrue(scan.trails.any { it.name == "Coal Creek Trail" })
+    }
+
     private fun failingOverpassService() = object : OverpassService {
         override suspend fun query(url: String, query: String): OverpassResponse {
             throw IOException("Network unavailable")

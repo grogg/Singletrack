@@ -91,7 +91,7 @@ class DefaultCarTrailDataSource(
             }
         }
 
-        return when (val locationResult = resolveCarLocation(resolveLabel = false)) {
+        return when (val locationResult = resolveCarLocation(resolveLabel = false, forceFreshFix = forceRefresh)) {
             DeviceLocationResult.PermissionMissing -> {
                 fallbackOfflineFeed(hasLiveLocation = false) ?: CarTrailFeed.PermissionMissing
             }
@@ -207,22 +207,30 @@ class DefaultCarTrailDataSource(
         return RideRecordingNotificationBus.latestSnapshot
     }
 
-    private suspend fun resolveCarLocation(resolveLabel: Boolean): DeviceLocationResult {
-        val primary = locationProvider.getCurrentLocation(resolveLabel = resolveLabel)
-        if (primary != DeviceLocationResult.Unavailable) {
-            return primary
-        }
-        val hardwareLoc = fetchCarHardwareLocation() ?: return DeviceLocationResult.Unavailable
-        val label = if (resolveLabel) {
-            locationProvider.reverseGeocodeLabel(hardwareLoc.latitude, hardwareLoc.longitude)
-        } else {
-            "${hardwareLoc.latitude}, ${hardwareLoc.longitude}"
-        }
-        return DeviceLocationResult.Success(
-            lat = hardwareLoc.latitude,
-            lon = hardwareLoc.longitude,
-            label = label
-        )
+    private suspend fun resolveCarLocation(
+        resolveLabel: Boolean,
+        forceFreshFix: Boolean = false
+    ): DeviceLocationResult {
+        return withTimeoutOrNull(CAR_LOCATION_TIMEOUT_MS) {
+            val primary = locationProvider.getCurrentLocation(
+                resolveLabel = resolveLabel,
+                forceFreshFix = forceFreshFix
+            )
+            if (primary != DeviceLocationResult.Unavailable) {
+                return@withTimeoutOrNull primary
+            }
+            val hardwareLoc = fetchCarHardwareLocation() ?: return@withTimeoutOrNull DeviceLocationResult.Unavailable
+            val label = if (resolveLabel) {
+                locationProvider.reverseGeocodeLabel(hardwareLoc.latitude, hardwareLoc.longitude)
+            } else {
+                "${hardwareLoc.latitude}, ${hardwareLoc.longitude}"
+            }
+            DeviceLocationResult.Success(
+                lat = hardwareLoc.latitude,
+                lon = hardwareLoc.longitude,
+                label = label
+            )
+        } ?: locationProvider.getBestLastKnownLocation(resolveLabel = resolveLabel, fusedTimeoutMs = 200L)
     }
 
     private suspend fun fetchCarHardwareLocation(): Location? {
@@ -336,6 +344,7 @@ class DefaultCarTrailDataSource(
     }
 
     private companion object {
+        const val CAR_LOCATION_TIMEOUT_MS = 5_200L
         const val CAR_SCAN_BUDGET_MS = 6_400L
         const val CAR_ONLINE_FETCH_TIMEOUT_MS = 7_500L
         const val CAR_HARDWARE_LOCATION_TIMEOUT_MS = 1_200L

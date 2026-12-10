@@ -240,4 +240,24 @@ object WebMercatorUtils {
         }
         return MapCameraState(cLat, cLon, zoom)
     }
+
+    fun pointToSegmentDistance(
+        px: Float,
+        py: Float,
+        x1: Float,
+        y1: Float,
+        x2: Float,
+        y2: Float
+    ): Float {
+        val dx = x2 - x1
+        val dy = y2 - y1
+        val lenSq = dx * dx + dy * dy
+        if (lenSq == 0f) {
+            return kotlin.math.hypot((px - x1).toDouble(), (py - y1).toDouble()).toFloat()
+        }
+        val t = (((px - x1) * dx + (py - y1) * dy) / lenSq).coerceIn(0f, 1f)
+        val projX = x1 + t * dx
+        val projY = y1 + t * dy
+        return kotlin.math.hypot((px - projX).toDouble(), (py - projY).toDouble()).toFloat()
+    }
 }

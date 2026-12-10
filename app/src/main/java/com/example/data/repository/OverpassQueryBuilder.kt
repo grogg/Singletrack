@@ -52,6 +52,7 @@ internal object OverpassQueryBuilder {
                   way["mtb:scale:imba"]$filter;
                   way["mtb:type"]$filter;
                   way["mtb"~"^(yes|designated|official|permissive|trail)$"]$filter;
+                  way["bicycle"="mtb"]$filter;
                   way["highway"="path"]["bicycle"="designated"]$NON_PAVED_PUBLIC_FILTER$filter;
                 );
                 out geom qt;
@@ -68,6 +69,7 @@ internal object OverpassQueryBuilder {
                   way["mtb:scale:imba"]$filter;
                   way["mtb:type"]$filter;
                   way["mtb"~"^(yes|designated|official|permissive|trail)$"]$filter;
+                  way["bicycle"="mtb"]$filter;
                   way["highway"="path"]["bicycle"="designated"]$NON_PAVED_PUBLIC_FILTER$filter;
                 );
                 out tags center qt;
@@ -120,10 +122,10 @@ internal object OverpassQueryBuilder {
     fun buildSingletrackFallbackQuery(
         lat: Double,
         lon: Double,
-        radiusMiles: Double = 12.0,
+        radiusMiles: Double = 14.0,
         includeGeometry: Boolean
     ): String {
-        val timeout = if (includeGeometry) 7 else 5
+        val timeout = if (includeGeometry) 6 else 5
         val (header, filter) = buildHeaderAndFilter(
             lat = lat,
             lon = lon,
@@ -131,12 +133,17 @@ internal object OverpassQueryBuilder {
             timeoutSeconds = timeout
         )
         val outClause = if (includeGeometry) "out geom qt;" else "out tags center qt;"
+        val unpavedSurfaceFilter =
+            """["surface"~"^(dirt|ground|earth|rock|gravel|unpaved|fine_gravel|compacted)$"]["bicycle"!~"^(no|dismount)$"]["access"!~"^(private|no)$"]"""
         return """
             $header
             (
               way["highway"="path"]["bicycle"~"^(yes|permissive)$"]["name"]$NON_PAVED_PUBLIC_FILTER$filter;
               way["highway"="track"]["name"]$NON_PAVED_PUBLIC_FILTER$filter;
-              way["highway"="path"]["name"]["surface"~"^(dirt|ground|earth|rock|gravel|unpaved|fine_gravel|compacted)$"]["bicycle"!~"^(no|dismount)$"]["access"!~"^(private|no)$"]$filter;
+              way["highway"="bridleway"]["bicycle"~"^(yes|designated|permissive)$"]["name"]$NON_PAVED_PUBLIC_FILTER$filter;
+              way["highway"="path"]["name"]$unpavedSurfaceFilter$filter;
+              way["highway"="cycleway"]["name"]$unpavedSurfaceFilter$filter;
+              way["highway"="footway"]["bicycle"~"^(yes|designated|permissive)$"]["name"]$unpavedSurfaceFilter$filter;
             );
             $outClause
         """.trimIndent()

@@ -40,6 +40,7 @@ import com.example.data.local.GpxTrackStorage
 import com.example.data.remote.SingletrackImageLoader
 import com.example.data.repository.GpxNavigationEngine
 import com.example.domain.model.ActiveRideMetrics
+import com.example.ui.screens.KeepScreenAwakeEffect
 import com.example.domain.model.BleSensorUiState
 import com.example.domain.model.GeoPoint
 import com.example.domain.model.GpxNavigationState

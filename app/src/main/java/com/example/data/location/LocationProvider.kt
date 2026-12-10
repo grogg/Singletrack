@@ -8,13 +8,23 @@ import android.location.Geocoder
 import android.location.Location
 import android.location.LocationManager
 import android.os.Build
+import android.os.CancellationSignal
 import androidx.core.content.ContextCompat
+import androidx.core.location.LocationManagerCompat
+import androidx.core.util.Consumer
 import com.google.android.gms.location.FusedLocationProviderClient
 import com.google.android.gms.location.LocationServices
 import com.google.android.gms.location.Priority
 import com.google.android.gms.tasks.CancellationTokenSource
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancelChildren
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -63,12 +73,13 @@ class LocationProvider(private val context: Context) {
         if (!hasLocationPermission()) {
             return DeviceLocationResult.PermissionMissing
         }
-        val platformLastKnown = getPlatformLastKnownLocation()
-        val fusedLastKnown = withTimeoutOrNull(fusedTimeoutMs) {
-            fetchLastKnownLocation()
-        }?.takeIf(::isValidLocation)
-        val best = pickBetterLocation(fusedLastKnown, platformLastKnown)
-            ?: return DeviceLocationResult.Unavailable
+        val best = withContext(Dispatchers.IO) {
+            val platformLastKnown = getPlatformLastKnownLocation()
+            val fusedLastKnown = withTimeoutOrNull(fusedTimeoutMs) {
+                fetchLastKnownLocation()
+            }?.takeIf(::isValidLocation)
+            pickBetterLocation(fusedLastKnown, platformLastKnown)
+        } ?: return DeviceLocationResult.Unavailable
 
         val label = if (resolveLabel) {
             reverseGeocodeLabel(best.latitude, best.longitude)
@@ -83,29 +94,41 @@ class LocationProvider(private val context: Context) {
     }
 
     @SuppressLint("MissingPermission")
-    suspend fun getCurrentLocation(resolveLabel: Boolean = true): DeviceLocationResult {
+    suspend fun getCurrentLocation(
+        resolveLabel: Boolean = true,
+        forceFreshFix: Boolean = false
+    ): DeviceLocationResult {
         if (!hasLocationPermission()) {
             return DeviceLocationResult.PermissionMissing
         }
 
-        val platformLastKnown = getPlatformLastKnownLocation()
-        val fusedLastKnown = withTimeoutOrNull(600L) {
-            fetchLastKnownLocation()
-        }?.takeIf(::isValidLocation)
-        val lastKnown = pickBetterLocation(fusedLastKnown, platformLastKnown)
+        val current = withContext(Dispatchers.IO) {
+            withTimeoutOrNull(MAX_LOCATION_QUERY_MS) {
+                val platformLastKnown = getPlatformLastKnownLocation()
+                val fusedLastKnown = withTimeoutOrNull(LAST_KNOWN_TIMEOUT_MS) {
+                    fetchLastKnownLocation()
+                }?.takeIf(::isValidLocation)
+                val lastKnown = pickBetterLocation(fusedLastKnown, platformLastKnown)
 
-        val isRecentAccurateLastKnown = lastKnown != null &&
-            (System.currentTimeMillis() - lastKnown.time) in 0L..MAX_CACHED_FIX_AGE_MS &&
-            (!lastKnown.hasAccuracy() || lastKnown.accuracy <= 150f)
+                val isRecentAccurateLastKnown = !forceFreshFix &&
+                    lastKnown != null &&
+                    (System.currentTimeMillis() - lastKnown.time) in 0L..MAX_CACHED_FIX_AGE_MS &&
+                    (!lastKnown.hasAccuracy() || lastKnown.accuracy <= 150f)
 
-        val current = if (isRecentAccurateLastKnown) {
-            lastKnown
-        } else {
-            val fixTimeout = if (lastKnown != null) 2_500L else 4_000L
-            val liveFix = withTimeoutOrNull(fixTimeout) {
-                fetchCurrentFix()
-            }?.takeIf(::isValidLocation)
-            liveFix ?: pickBetterLocation(lastKnown, getPlatformLastKnownLocation())
+                if (isRecentAccurateLastKnown) {
+                    lastKnown
+                } else {
+                    val fixTimeout = if (lastKnown != null) {
+                        LIVE_FIX_WITH_FALLBACK_TIMEOUT_MS
+                    } else {
+                        LIVE_FIX_COLD_TIMEOUT_MS
+                    }
+                    val liveFix = withTimeoutOrNull(fixTimeout) {
+                        fetchCurrentFix()
+                    }?.takeIf(::isValidLocation)
+                    liveFix ?: pickBetterLocation(lastKnown, getPlatformLastKnownLocation())
+                }
+            } ?: getPlatformLastKnownLocation()
         }
 
         if (current == null || !isValidLocation(current)) {
@@ -182,10 +205,45 @@ class LocationProvider(private val context: Context) {
             !(lat == 0.0 && lon == 0.0)
     }
 
+    /**
+     * Races Play Services FusedLocationProvider against platform LocationManager (after a short
+     * head-start for Fused) so missing/stalled Play Services or indoor GPS cold starts cannot
+     * block location acquisition indefinitely.
+     */
+    private suspend fun fetchCurrentFix(): Location? = coroutineScope {
+        val results = Channel<Location?>(2)
+        val fusedDone = CompletableDeferred<Unit>()
+
+        launch {
+            val loc = fetchFusedCurrentFix()?.takeIf(::isValidLocation)
+            fusedDone.complete(Unit)
+            results.trySend(loc)
+        }
+
+        launch {
+            withTimeoutOrNull(PLATFORM_FALLBACK_HEDGE_MS) {
+                fusedDone.await()
+            }
+            val loc = fetchPlatformCurrentFix()?.takeIf(::isValidLocation)
+            results.trySend(loc)
+        }
+
+        var remaining = 2
+        while (remaining > 0) {
+            val candidate = results.receive()
+            remaining--
+            if (candidate != null) {
+                coroutineContext.cancelChildren()
+                return@coroutineScope candidate
+            }
+        }
+        null
+    }
+
     @SuppressLint("MissingPermission")
-    private suspend fun fetchCurrentFix(): Location? = suspendCancellableCoroutine { cont ->
+    private suspend fun fetchFusedCurrentFix(): Location? = suspendCancellableCoroutine { cont ->
         val cts = CancellationTokenSource()
-        cont.invokeOnCancellation { cts.cancel() }
+        cont.invokeOnCancellation { runCatching { cts.cancel() } }
 
         val priority = if (hasFineLocationPermission()) {
             Priority.PRIORITY_HIGH_ACCURACY
@@ -193,38 +251,111 @@ class LocationProvider(private val context: Context) {
             Priority.PRIORITY_BALANCED_POWER_ACCURACY
         }
 
-        fusedClient.getCurrentLocation(priority, cts.token)
-            .addOnSuccessListener { location ->
-                if (cont.isActive) cont.resume(location)
+        try {
+            fusedClient.getCurrentLocation(priority, cts.token)
+                .addOnSuccessListener { location ->
+                    if (cont.isActive) cont.resume(location)
+                }
+                .addOnFailureListener {
+                    if (cont.isActive) cont.resume(null)
+                }
+                .addOnCanceledListener {
+                    if (cont.isActive) cont.resume(null)
+                }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Throwable) {
+            if (cont.isActive) cont.resume(null)
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private suspend fun fetchPlatformCurrentFix(): Location? {
+        val manager = locationManager ?: return null
+        val fineGranted = hasFineLocationPermission()
+        val activeProviders = buildList {
+            if (fineGranted) {
+                add(LocationManager.GPS_PROVIDER)
             }
-            .addOnFailureListener {
-                if (cont.isActive) cont.resume(null)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                add(LocationManager.FUSED_PROVIDER)
             }
-            .addOnCanceledListener {
-                if (cont.isActive) cont.resume(null)
+            add(LocationManager.NETWORK_PROVIDER)
+        }.filter { provider ->
+            runCatching { manager.isProviderEnabled(provider) }.getOrDefault(false)
+        }
+        if (activeProviders.isEmpty()) return null
+
+        return coroutineScope {
+            val channel = Channel<Location?>(activeProviders.size)
+            for (provider in activeProviders) {
+                launch {
+                    val loc = requestSinglePlatformFix(manager, provider)?.takeIf(::isValidLocation)
+                    channel.trySend(loc)
+                }
             }
+            var remaining = activeProviders.size
+            while (remaining > 0) {
+                val candidate = channel.receive()
+                remaining--
+                if (candidate != null) {
+                    coroutineContext.cancelChildren()
+                    return@coroutineScope candidate
+                }
+            }
+            null
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private suspend fun requestSinglePlatformFix(
+        manager: LocationManager,
+        provider: String
+    ): Location? = suspendCancellableCoroutine { cont ->
+        val signal = CancellationSignal()
+        cont.invokeOnCancellation { runCatching { signal.cancel() } }
+        try {
+            LocationManagerCompat.getCurrentLocation(
+                manager,
+                provider,
+                signal,
+                ContextCompat.getMainExecutor(context),
+                Consumer { location ->
+                    if (cont.isActive) cont.resume(location)
+                }
+            )
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Throwable) {
+            if (cont.isActive) cont.resume(null)
+        }
     }
 
     @SuppressLint("MissingPermission")
     private suspend fun fetchLastKnownLocation(): Location? = suspendCancellableCoroutine { cont ->
-        fusedClient.lastLocation
-            .addOnSuccessListener { location ->
-                if (cont.isActive) cont.resume(location)
-            }
-            .addOnFailureListener {
-                if (cont.isActive) cont.resume(null)
-            }
-            .addOnCanceledListener {
-                if (cont.isActive) cont.resume(null)
-            }
+        try {
+            fusedClient.lastLocation
+                .addOnSuccessListener { location ->
+                    if (cont.isActive) cont.resume(location)
+                }
+                .addOnFailureListener {
+                    if (cont.isActive) cont.resume(null)
+                }
+                .addOnCanceledListener {
+                    if (cont.isActive) cont.resume(null)
+                }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Throwable) {
+            if (cont.isActive) cont.resume(null)
+        }
     }
 
     suspend fun reverseGeocodeLabel(lat: Double, lon: Double): String = withContext(Dispatchers.IO) {
         try {
             if (Geocoder.isPresent()) {
                 val geocoder = Geocoder(context, Locale.getDefault())
-                val formatted = withTimeoutOrNull(1_200L) {
-                    @Suppress("DEPRECATION")
+                val formatted = withTimeoutOrNull(REVERSE_GEOCODE_TIMEOUT_MS) {
                     val addresses = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                         suspendCancellableCoroutine { cont ->
                             geocoder.getFromLocation(lat, lon, 1) { list ->
@@ -232,7 +363,15 @@ class LocationProvider(private val context: Context) {
                             }
                         }
                     } else {
-                        geocoder.getFromLocation(lat, lon, 1)
+                        // Legacy getFromLocation is blocking IPC; run off the timeout caller so
+                        // withTimeoutOrNull resumes promptly if the geocoder backend stalls.
+                        val deferred = CompletableDeferred<List<android.location.Address>?>()
+                        legacyGeocoderScope.launch {
+                            @Suppress("DEPRECATION")
+                            val list = runCatching { geocoder.getFromLocation(lat, lon, 1) }.getOrNull()
+                            deferred.complete(list)
+                        }
+                        deferred.await()
                     }
                     val first = addresses?.firstOrNull()
                     if (first != null) {
@@ -258,6 +397,13 @@ class LocationProvider(private val context: Context) {
     }
 
     private companion object {
-        const val MAX_CACHED_FIX_AGE_MS = 120_000L
+        const val MAX_CACHED_FIX_AGE_MS = 60_000L
+        const val LAST_KNOWN_TIMEOUT_MS = 450L
+        const val PLATFORM_FALLBACK_HEDGE_MS = 250L
+        const val LIVE_FIX_WITH_FALLBACK_TIMEOUT_MS = 2_400L
+        const val LIVE_FIX_COLD_TIMEOUT_MS = 4_200L
+        const val MAX_LOCATION_QUERY_MS = 5_200L
+        const val REVERSE_GEOCODE_TIMEOUT_MS = 1_200L
+        val legacyGeocoderScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     }
 }

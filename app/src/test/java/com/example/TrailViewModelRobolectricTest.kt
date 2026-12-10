@@ -4,19 +4,26 @@ import android.Manifest
 import android.app.Application
 import android.app.Notification
 import android.app.NotificationManager
+import android.content.Context
 import android.content.Intent
+import android.location.Location
+import android.location.LocationManager
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.ViewModelStore
 import androidx.test.core.app.ApplicationProvider
 import com.example.data.export.GpxTrackParser
+import com.example.data.local.AppPreferences
 import com.example.data.local.GpxTrackStorage
 import com.example.data.local.SingletrackDatabase
+import com.example.data.location.DeviceLocationResult
+import com.example.data.location.LocationProvider
 import com.example.data.location.RideNotificationSnapshot
 import com.example.data.location.RideRecordingService
 import com.example.domain.model.MeasurementUnit
 import com.example.domain.model.RecordedRide
 import com.example.domain.model.RideRecordingStatus
 import com.example.ui.viewmodel.TrailViewModel
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -411,5 +418,71 @@ class TrailViewModelRobolectricTest {
                 join()
             }
         }
+    }
+
+    @Test
+    fun `startup without default offline map finishes GPS query cleanly within timeout when no fix is available`() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        shadowOf(app).grantPermissions(Manifest.permission.ACCESS_FINE_LOCATION)
+        val prefs = AppPreferences(app)
+        prefs.loadOfflineMapsByDefault = false
+
+        val store = ViewModelStore()
+        val viewModel = ViewModelProvider(
+            store,
+            ViewModelProvider.AndroidViewModelFactory(app)
+        )[TrailViewModel::class.java]
+
+        try {
+            val deadline = System.currentTimeMillis() + 8_000L
+            while (System.currentTimeMillis() < deadline) {
+                ShadowLooper.idleMainLooper(100L, TimeUnit.MILLISECONDS)
+                val current = viewModel.uiState.value
+                if (!current.isLocating && (current.activeLocation != null || current.locationUnavailableReason != null)) {
+                    break
+                }
+                Thread.sleep(25L)
+            }
+            ShadowLooper.idleMainLooper()
+            val state = viewModel.uiState.value
+            assertFalse("Expected isLocating to complete rather than hang indefinitely", state.isLocating)
+            assertNotNull(
+                "Expected either a location or an unavailable reason after timeout",
+                state.activeLocation ?: state.locationUnavailableReason
+            )
+        } finally {
+            store.clear()
+            ShadowLooper.idleMainLooper()
+            Thread { SingletrackDatabase.getInstance(app).clearAllTables() }.apply {
+                start()
+                join()
+            }
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    @Test
+    fun `location provider returns recent platform lastKnown location immediately without hanging`() = runBlocking {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        shadowOf(app).grantPermissions(Manifest.permission.ACCESS_FINE_LOCATION)
+        val locationManager = app.getSystemService(Context.LOCATION_SERVICE) as LocationManager
+        val recentFix = Location(LocationManager.GPS_PROVIDER).apply {
+            latitude = 38.5733
+            longitude = -109.5498
+            accuracy = 12f
+            time = System.currentTimeMillis()
+        }
+        shadowOf(locationManager).setLastKnownLocation(LocationManager.GPS_PROVIDER, recentFix)
+
+        val provider = LocationProvider(app)
+        val startMs = System.currentTimeMillis()
+        val result = provider.getCurrentLocation(resolveLabel = false)
+        val elapsedMs = System.currentTimeMillis() - startMs
+
+        assertTrue(result is DeviceLocationResult.Success)
+        val success = result as DeviceLocationResult.Success
+        assertEquals(38.5733, success.lat, 0.0001)
+        assertEquals(-109.5498, success.lon, 0.0001)
+        assertTrue("Expected cached platform fix to return quickly (took ${elapsedMs}ms)", elapsedMs < 2_000L)
     }
 }
