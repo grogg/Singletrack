@@ -134,29 +134,47 @@ internal fun findNearestTappedTrail(
             bestTrail = trail
         }
 
-        val segments = trail.routeSegments.ifEmpty {
-            if (trail.geometry.size >= 2) listOf(trail.geometry) else emptyList()
-        }
-        for (seg in segments) {
-            for (i in 0 until seg.lastIndex) {
-                val a = projector.toUnrotatedOffset(seg[i])
-                val b = projector.toUnrotatedOffset(seg[i + 1])
-                val segDist = WebMercatorUtils.pointToSegmentDistance(
-                    px = unrotatedTap.x,
-                    py = unrotatedTap.y,
-                    x1 = a.x,
-                    y1 = a.y,
-                    x2 = b.x,
-                    y2 = b.y
-                )
+        if (trail.routeSegments.isNotEmpty()) {
+            for (seg in trail.routeSegments) {
+                val segDist = minDistanceToSegment(seg, unrotatedTap, projector)
                 if (segDist < bestDist) {
                     bestDist = segDist
                     bestTrail = trail
                 }
             }
+        } else if (trail.geometry.size >= 2) {
+            val segDist = minDistanceToSegment(trail.geometry, unrotatedTap, projector)
+            if (segDist < bestDist) {
+                bestDist = segDist
+                bestTrail = trail
+            }
         }
     }
     return bestTrail
+}
+
+private fun minDistanceToSegment(
+    segment: List<GeoPoint>,
+    unrotatedTap: Offset,
+    projector: TopoMapProjector
+): Float {
+    var minDist = Float.MAX_VALUE
+    for (i in 0 until segment.lastIndex) {
+        val a = projector.toUnrotatedOffset(segment[i])
+        val b = projector.toUnrotatedOffset(segment[i + 1])
+        val segDist = WebMercatorUtils.pointToSegmentDistance(
+            px = unrotatedTap.x,
+            py = unrotatedTap.y,
+            x1 = a.x,
+            y1 = a.y,
+            x2 = b.x,
+            y2 = b.y
+        )
+        if (segDist < minDist) {
+            minDist = segDist
+        }
+    }
+    return minDist
 }
 
 internal fun DrawScope.drawTrailLabel(
@@ -221,28 +239,31 @@ internal fun DrawScope.drawTrailOverlay(
     coreStroke: Stroke,
     projector: TopoMapProjector
 ) {
-    val segments = trail.routeSegments.ifEmpty {
-        if (trail.geometry.size >= 2) listOf(trail.geometry) else emptyList()
-    }
-
-    for (segment in segments) {
-        if (segment.size < 2) continue
-        reusablePath.reset()
-        val first = projector.toUnrotatedOffset(segment.first())
-        reusablePath.moveTo(first.x, first.y)
-        for (i in 1 until segment.size) {
-            val pt = projector.toUnrotatedOffset(segment[i])
-            reusablePath.lineTo(pt.x, pt.y)
+    if (trail.routeSegments.isNotEmpty()) {
+        for (segment in trail.routeSegments) {
+            drawTrailSegment(
+                segment = segment,
+                color = color,
+                haloColor = haloColor,
+                isSelected = isSelected,
+                reusablePath = reusablePath,
+                haloStroke = haloStroke,
+                casingStroke = casingStroke,
+                coreStroke = coreStroke,
+                projector = projector
+            )
         }
-
-        drawCasedPath(
-            path = reusablePath,
-            coreColor = color,
+    } else if (trail.geometry.size >= 2) {
+        drawTrailSegment(
+            segment = trail.geometry,
+            color = color,
+            haloColor = haloColor,
+            isSelected = isSelected,
+            reusablePath = reusablePath,
+            haloStroke = haloStroke,
             casingStroke = casingStroke,
             coreStroke = coreStroke,
-            haloColor = if (isSelected) haloColor.copy(alpha = 0.50f) else null,
-            haloStroke = if (isSelected) haloStroke else null,
-            casingAlpha = if (isSelected) 0.96f else 0.82f
+            projector = projector
         )
     }
 
@@ -254,5 +275,36 @@ internal fun DrawScope.drawTrailOverlay(
         innerRadius = if (isSelected) 9.5f else 5f,
         haloColor = if (isSelected) haloColor.copy(alpha = 0.42f) else null,
         haloRadius = if (isSelected) 24f else 0f
+    )
+}
+
+private fun DrawScope.drawTrailSegment(
+    segment: List<GeoPoint>,
+    color: Color,
+    haloColor: Color,
+    isSelected: Boolean,
+    reusablePath: Path,
+    haloStroke: Stroke,
+    casingStroke: Stroke,
+    coreStroke: Stroke,
+    projector: TopoMapProjector
+) {
+    if (segment.size < 2) return
+    reusablePath.reset()
+    val first = projector.toUnrotatedOffset(segment.first())
+    reusablePath.moveTo(first.x, first.y)
+    for (i in 1 until segment.size) {
+        val pt = projector.toUnrotatedOffset(segment[i])
+        reusablePath.lineTo(pt.x, pt.y)
+    }
+
+    drawCasedPath(
+        path = reusablePath,
+        coreColor = color,
+        casingStroke = casingStroke,
+        coreStroke = coreStroke,
+        haloColor = if (isSelected) haloColor.copy(alpha = 0.50f) else null,
+        haloStroke = if (isSelected) haloStroke else null,
+        casingAlpha = if (isSelected) 0.96f else 0.82f
     )
 }

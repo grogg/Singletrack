@@ -1,6 +1,7 @@
 package com.example.ui.viewmodel
 
 import android.app.Application
+import android.content.Intent
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -477,6 +478,9 @@ class TrailViewModel(application: Application) : AndroidViewModel(application) {
 
     fun syncRideToHealthConnect(ride: RecordedRide) = rideController.syncRideToHealthConnect(ride)
     fun deleteRide(rideId: String) = rideController.deleteRide(rideId)
+    fun saveRideGpxToUri(uri: Uri, ride: RecordedRide) = rideController.saveRideGpxToUri(uri, ride)
+    fun shareRideGpx(ride: RecordedRide, onChooserReady: (Intent) -> Unit) =
+        rideController.shareRideGpx(ride, onChooserReady)
     fun clearSnackbar() = _uiState.update { it.copy(snackbarMessage = null) }
     fun refreshRecordingNotification() = rideController.syncRecordingNotification()
 

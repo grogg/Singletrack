@@ -1,12 +1,15 @@
 package com.example.ui.viewmodel
 
 import android.app.Application
+import android.content.Intent
 import android.location.Location
+import android.net.Uri
 import com.example.data.audio.VoiceCueAlertEngine
 import com.example.data.audio.VoiceCueSpeaker
 import com.example.data.bluetooth.BleCyclingSensorManager
 import com.example.data.bluetooth.CscSensorReading
 import com.example.data.bluetooth.HrSensorReading
+import com.example.data.export.GpxExporter
 import com.example.data.health.HealthConnectSyncManager
 import com.example.data.location.LocationProvider
 import com.example.data.location.RideRecordingService
@@ -19,6 +22,7 @@ import com.example.domain.model.RecordedRide
 import com.example.domain.model.RideRecordingStatus
 import com.example.domain.model.Trail
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -26,6 +30,7 @@ import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 internal class RideRecordingController(
     private val application: Application,
@@ -215,6 +220,44 @@ internal class RideRecordingController(
         scope.launch {
             rideRepository.deleteRide(rideId)
             uiState.update { it.copy(snackbarMessage = "Ride deleted") }
+        }
+    }
+
+    fun saveRideGpxToUri(uri: Uri, ride: RecordedRide) {
+        scope.launch {
+            runCatching {
+                withContext(Dispatchers.IO) {
+                    GpxExporter.writeGpxToUri(application, uri, ride)
+                }
+            }.onSuccess {
+                uiState.update {
+                    it.copy(snackbarMessage = "Saved ${GpxExporter.buildSuggestedFileName(ride)}")
+                }
+            }.onFailure { err ->
+                uiState.update {
+                    it.copy(snackbarMessage = "Failed to save GPX: ${err.localizedMessage ?: "Write error"}")
+                }
+            }
+        }
+    }
+
+    fun shareRideGpx(ride: RecordedRide, onChooserReady: (Intent) -> Unit) {
+        scope.launch {
+            runCatching {
+                withContext(Dispatchers.IO) {
+                    GpxExporter.buildShareGpxIntent(application, ride)
+                }
+            }.onSuccess { intent ->
+                runCatching { onChooserReady(intent) }.onFailure { err ->
+                    uiState.update {
+                        it.copy(snackbarMessage = "Could not share GPX: ${err.localizedMessage ?: "No compatible app"}")
+                    }
+                }
+            }.onFailure { err ->
+                uiState.update {
+                    it.copy(snackbarMessage = "Could not share GPX: ${err.localizedMessage ?: "Export error"}")
+                }
+            }
         }
     }
 

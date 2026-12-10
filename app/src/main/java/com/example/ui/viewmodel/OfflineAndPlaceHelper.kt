@@ -97,6 +97,7 @@ internal class OfflineAndPlaceHelper(
                 isLoadingTrails = false,
                 trailErrorMessage = null,
                 isFromOfflineCache = true,
+                usedSingletrackFallback = false,
                 activeOfflineRegionName = region.name,
                 isCurrentAreaSavedOffline = true,
                 selectedTrail = null,

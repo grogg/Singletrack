@@ -157,13 +157,7 @@ fun SingletrackApp(
         val targetRide = pendingGpxExportRide
         pendingGpxExportRide = null
         if (uri != null && targetRide != null) {
-            runCatching {
-                GpxExporter.writeGpxToUri(context, uri, targetRide)
-            }.onSuccess {
-                viewModel.notifyMessage("Saved ${GpxExporter.buildSuggestedFileName(targetRide)}")
-            }.onFailure { err ->
-                viewModel.notifyMessage("Failed to save GPX: ${err.localizedMessage ?: "Write error"}")
-            }
+            viewModel.saveRideGpxToUri(uri, targetRide)
         }
     }
 
@@ -233,12 +227,9 @@ fun SingletrackApp(
 
     val shareRideGpx = remember(context, viewModel) {
         { ride: RecordedRide ->
-            runCatching {
-                context.startActivity(GpxExporter.buildShareGpxIntent(context, ride))
-            }.onFailure { err ->
-                viewModel.notifyMessage("Could not share GPX: ${err.localizedMessage ?: "No compatible app"}")
+            viewModel.shareRideGpx(ride) { intent ->
+                context.startActivity(intent)
             }
-            Unit
         }
     }
 

@@ -11,6 +11,9 @@ internal object OsmTrailParser {
     private val POSITIVE_NUMBER_REGEX = Regex("""([0-9]+(?:\.[0-9]+)?)""")
     private val SIGNED_NUMBER_REGEX = Regex("""(-?[0-9]+(?:\.[0-9]+)?)""")
     private val PAVED_SURFACES = setOf("asphalt", "paved", "concrete", "paving_stones", "cobblestone")
+    private val ALLOWED_BIKE_ACCESS_TAGS = setOf("yes", "designated", "permissive")
+    private val DENIED_MTB_TAGS = setOf("no", "false")
+    private val TRAIL_HIGHWAY_TAGS = setOf("cycleway", "path", "track")
 
     fun extractGeometrySegments(element: OverpassElement): List<List<GeoPoint>> {
         val direct = element.geometry?.map { GeoPoint(it.lat, it.lon) }.orEmpty()
@@ -142,10 +145,10 @@ internal object OsmTrailParser {
             val isMtbRoute = tags["route"] == "mtb"
 
             if (!isMtbRoute) {
-                if (mtbTag == "no" || mtbTag == "false") return@mapNotNull null
+                if (mtbTag in DENIED_MTB_TAGS) return@mapNotNull null
                 if (bikeTag == "no" || bikeTag == "dismount") return@mapNotNull null
                 if ((accessTag == "private" || accessTag == "no") &&
-                    bikeTag !in listOf("yes", "designated", "permissive")
+                    bikeTag !in ALLOWED_BIKE_ACCESS_TAGS
                 ) {
                     return@mapNotNull null
                 }
@@ -155,11 +158,11 @@ internal object OsmTrailParser {
                 tags.containsKey("mtb:scale:imba") ||
                 tags.containsKey("mtb:type") ||
                 isMtbRoute ||
-                (mtbTag != null && mtbTag !in listOf("no", "false"))
+                (mtbTag != null && mtbTag !in DENIED_MTB_TAGS)
 
             val surfaceTag = tags["surface"]?.trim()?.lowercase(Locale.US)
             if (!hasExplicitMtbTag &&
-                tags["highway"] in listOf("cycleway", "path", "track") &&
+                tags["highway"] in TRAIL_HIGHWAY_TAGS &&
                 surfaceTag in PAVED_SURFACES
             ) {
                 return@mapNotNull null

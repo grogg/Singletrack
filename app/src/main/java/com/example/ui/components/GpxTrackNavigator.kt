@@ -421,12 +421,11 @@ private fun GpxLiveGuidancePanel(
                     )
                 )
                 val offRouteText = navigationState.offRouteFeet?.let { feet ->
-                    val valRounded = if (measurementUnit == MeasurementUnit.METRIC) {
+                    if (measurementUnit == MeasurementUnit.METRIC) {
                         "${(feet * FormatUtils.FEET_TO_METERS).roundToInt()} m"
                     } else {
                         "${feet.roundToInt()} ft"
                     }
-                    valRounded
                 } ?: "--"
                 GuidanceCell(
                     label = "Off Track",

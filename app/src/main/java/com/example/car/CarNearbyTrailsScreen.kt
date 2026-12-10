@@ -10,6 +10,7 @@ import androidx.lifecycle.LifecycleOwner
 import com.example.R
 import com.example.domain.model.Trail
 import com.example.domain.model.TrailDifficulty
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -110,14 +111,19 @@ class CarNearbyTrailsScreen(
     fun loadTrails(forceRefresh: Boolean, notifyTemplateUpdate: Boolean = true) {
         loadJob?.cancel()
         geometryJob?.cancel()
+        if (forceRefresh) {
+            geometryAttemptedKeys.clear()
+        }
         isLoading = true
         if (notifyTemplateUpdate && lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
             invalidate()
         }
         loadJob = screenScope.launch {
-            val result = runCatching {
+            val result = try {
                 dataSource.loadNearbyTrails(forceRefresh = forceRefresh)
-            }.getOrElse { err ->
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (err: Exception) {
                 CarTrailFeed.Error(
                     err.localizedMessage?.takeIf { it.isNotBlank() }
                         ?: "Unable to load nearby trails."
@@ -252,7 +258,14 @@ class CarNearbyTrailsScreen(
 
         geometryJob?.cancel()
         geometryJob = screenScope.launch {
-            val points = runCatching { dataSource.loadTrailGeometry(trail) }.getOrDefault(emptyList())
+            val points = try {
+                dataSource.loadTrailGeometry(trail)
+            } catch (ce: CancellationException) {
+                geometryAttemptedKeys.remove(trail.osmKey)
+                throw ce
+            } catch (_: Exception) {
+                emptyList()
+            }
             if (points.size >= 2) {
                 hydratedTrails[trail.osmKey] = trail.copy(
                     geometry = points,
