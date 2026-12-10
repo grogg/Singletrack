@@ -11,9 +11,9 @@ android {
   defaultConfig {
     applicationId = "com.joshuaglenlee.singletrackmtb"
     minSdk = 26
-    targetSdk = 36
-    versionCode = 7
-    versionName = "7.0"
+    targetSdk = 37
+    versionCode = 8
+    versionName = "8.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
