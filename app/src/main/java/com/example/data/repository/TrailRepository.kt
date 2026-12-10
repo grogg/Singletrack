@@ -7,11 +7,15 @@ import com.example.data.local.OfflineTrailDao
 import com.example.data.remote.ElevationClient
 import com.example.data.remote.NominatimClient
 import com.example.data.remote.NominatimPlaceDto
+import com.example.data.remote.NominatimService
 import com.example.data.remote.OverpassClient
 import com.example.data.remote.OverpassElement
+import com.example.data.remote.OverpassMirrorTracker
 import com.example.data.remote.OverpassResponse
+import com.example.data.remote.OverpassService
 import com.example.data.remote.PhotonClient
 import com.example.data.remote.PhotonFeature
+import com.example.data.remote.PhotonService
 import com.example.domain.model.GeoPoint
 import com.example.domain.model.LocationPlace
 import com.example.domain.model.OfflineRegion
@@ -19,16 +23,18 @@ import com.example.domain.model.Trail
 import com.example.domain.model.TrailDifficulty
 import com.example.domain.model.TrailElevationProfile
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.IOException
 import java.util.Collections
@@ -43,51 +49,70 @@ data class TrailScanResult(
     val usedSingletrackFallback: Boolean
 )
 
-class TrailRepository(
-    private val offlineTrailDao: OfflineTrailDao
-) {
-    private data class CachedScanEntry(
+class TrailRepositoryCaches {
+    internal data class CachedScanEntry(
+        val lat: Double,
+        val lon: Double,
         val result: TrailScanResult,
         val timestampMillis: Long
     )
 
-    private data class CachedPlaceEntry(
+    internal data class CachedPlaceEntry(
         val places: List<LocationPlace>,
         val timestampMillis: Long
     )
 
-    private val elevationMemoryCache: MutableMap<String, TrailElevationProfile> =
+    internal data class InFlightScan(
+        val lat: Double,
+        val lon: Double,
+        val deferred: CompletableDeferred<Result<TrailScanResult>>
+    )
+
+    internal val elevationMemoryCache: MutableMap<String, TrailElevationProfile> =
         Collections.synchronizedMap(
             object : LinkedHashMap<String, TrailElevationProfile>(64, 0.75f, true) {
                 override fun removeEldestEntry(
                     eldest: MutableMap.MutableEntry<String, TrailElevationProfile>?
-                ): Boolean = size > MAX_ELEVATION_CACHE_ENTRIES
+                ): Boolean = size > 150
             }
         )
 
-    private val scanMemoryCache: MutableMap<String, CachedScanEntry> =
+    internal val scanMemoryCache: MutableMap<String, CachedScanEntry> =
         Collections.synchronizedMap(
             object : LinkedHashMap<String, CachedScanEntry>(16, 0.75f, true) {
                 override fun removeEldestEntry(
                     eldest: MutableMap.MutableEntry<String, CachedScanEntry>?
-                ): Boolean = size > MAX_SCAN_CACHE_ENTRIES
+                ): Boolean = size > 16
             }
         )
 
-    private val placeSearchCache: MutableMap<String, CachedPlaceEntry> =
+    internal val placeSearchCache: MutableMap<String, CachedPlaceEntry> =
         Collections.synchronizedMap(
             object : LinkedHashMap<String, CachedPlaceEntry>(32, 0.75f, true) {
                 override fun removeEldestEntry(
                     eldest: MutableMap.MutableEntry<String, CachedPlaceEntry>?
-                ): Boolean = size > MAX_PLACE_CACHE_ENTRIES
+                ): Boolean = size > 40
             }
         )
 
-    private val endpointCooldownUntilMs = ConcurrentHashMap<String, Long>()
+    internal val inFlightScans = ConcurrentHashMap<String, InFlightScan>()
 
-    @Volatile
-    private var preferredEndpoint: String? = null
+    fun clear() {
+        elevationMemoryCache.clear()
+        scanMemoryCache.clear()
+        placeSearchCache.clear()
+        inFlightScans.clear()
+    }
+}
 
+class TrailRepository(
+    private val offlineTrailDao: OfflineTrailDao,
+    private val overpassService: OverpassService = OverpassClient.service,
+    private val photonService: PhotonService = PhotonClient.service,
+    private val nominatimService: NominatimService = NominatimClient.service,
+    private val mirrorTracker: OverpassMirrorTracker = OverpassClient.mirrorTracker,
+    private val caches: TrailRepositoryCaches = sharedCaches
+) {
     fun observeOfflineRegions(): Flow<List<OfflineRegion>> {
         return offlineTrailDao.observeRegions().map { list ->
             list.map { it.toDomain() }
@@ -101,25 +126,63 @@ class TrailRepository(
     suspend fun fetchTrailsNear(
         lat: Double,
         lon: Double,
-        forceRefresh: Boolean = false
+        forceRefresh: Boolean = false,
+        timeoutBudgetMs: Long = DEFAULT_SCAN_BUDGET_MS
     ): Result<TrailScanResult> = withContext(Dispatchers.IO) {
         val cacheKey = buildRegionId(lat, lon)
+        var registeredOwner = false
+        var myInFlight: TrailRepositoryCaches.InFlightScan? = null
+
         if (!forceRefresh) {
-            val cached = scanMemoryCache[cacheKey]
-            if (cached != null && (System.currentTimeMillis() - cached.timestampMillis) <= SCAN_CACHE_TTL_MS) {
-                return@withContext Result.success(cached.result)
+            var existingToAwait: TrailRepositoryCaches.InFlightScan? = null
+            synchronized(caches.inFlightScans) {
+                findFreshCachedScanNear(lat, lon)?.let { cached ->
+                    return@withContext Result.success(cached)
+                }
+                val existing = findInFlightScanNear(lat, lon)
+                if (existing != null) {
+                    existingToAwait = existing
+                } else {
+                    val created = TrailRepositoryCaches.InFlightScan(
+                        lat = lat,
+                        lon = lon,
+                        deferred = CompletableDeferred()
+                    )
+                    caches.inFlightScans[cacheKey] = created
+                    myInFlight = created
+                    registeredOwner = true
+                }
+            }
+
+            existingToAwait?.let { existingScan ->
+                try {
+                    val sharedResult = existingScan.deferred.await()
+                    return@withContext sharedResult.map { scan ->
+                        recomputeDistancesIfNeeded(scan, existingScan.lat, existingScan.lon, lat, lon)
+                    }
+                } catch (ce: CancellationException) {
+                    coroutineContext.ensureActive()
+                    return@withContext fetchTrailsNear(lat, lon, forceRefresh = false, timeoutBudgetMs = timeoutBudgetMs)
+                }
             }
         }
 
-        try {
-            // For a 20-mile radius, fetch geometry directly so trail routes overlay on the topo map,
-            // degrading cleanly to fast core MTB or lightweight queries in dense metro areas.
-            val (primaryElements, hasFullGeom) = fetchMtbElementsWithFallback(lat, lon)
+        val myDeferred = myInFlight?.deferred ?: CompletableDeferred()
+
+        val result = try {
+            val deadlineMs = System.currentTimeMillis() + timeoutBudgetMs.coerceAtLeast(3_000L)
+            val (primaryElements, hasFullGeom) = fetchMtbElementsWithFallback(lat, lon, deadlineMs)
             var trails = GeoUtils.parseAndGroupElements(primaryElements, lat, lon)
             var usedFallback = false
 
-            if (trails.size < MIN_PRIMARY_TRAIL_THRESHOLD) {
-                val fallbackElements = fetchSingletrackFallbackElements(lat, lon, preferGeometry = hasFullGeom)
+            val remainingMs = deadlineMs - System.currentTimeMillis()
+            if (trails.size < MIN_PRIMARY_TRAIL_THRESHOLD && remainingMs >= MIN_FALLBACK_BUDGET_MS) {
+                val fallbackElements = fetchSingletrackFallbackElements(
+                    lat = lat,
+                    lon = lon,
+                    preferGeometry = hasFullGeom,
+                    remainingMs = remainingMs
+                )
                 val fallbackTrails = GeoUtils.parseAndGroupElements(fallbackElements, lat, lon)
                 if (fallbackTrails.isNotEmpty()) {
                     val existingKeys = trails.mapTo(HashSet()) { it.osmKey }
@@ -138,13 +201,19 @@ class TrailRepository(
                 usedSingletrackFallback = usedFallback
             )
             if (trails.isNotEmpty()) {
-                scanMemoryCache[cacheKey] = CachedScanEntry(
+                caches.scanMemoryCache[cacheKey] = TrailRepositoryCaches.CachedScanEntry(
+                    lat = lat,
+                    lon = lon,
                     result = scanResult,
                     timestampMillis = System.currentTimeMillis()
                 )
             }
             Result.success(scanResult)
         } catch (ce: CancellationException) {
+            if (registeredOwner && myInFlight != null) {
+                caches.inFlightScans.remove(cacheKey, myInFlight)
+                myDeferred.cancel(ce)
+            }
             throw ce
         } catch (networkError: Exception) {
             val matchingRegion = findMatchingOfflineRegion(lat, lon)
@@ -162,6 +231,12 @@ class TrailRepository(
                 Result.failure(networkError)
             }
         }
+
+        if (registeredOwner && myInFlight != null) {
+            myDeferred.complete(result)
+            caches.inFlightScans.remove(cacheKey, myInFlight)
+        }
+        result
     }
 
     suspend fun fetchTrailGeometry(trail: Trail): List<GeoPoint> = withContext(Dispatchers.IO) {
@@ -174,8 +249,10 @@ class TrailRepository(
         }
 
         try {
-            val query = "[out:json][timeout:15];${trail.osmType}(${trail.osmId});out geom;"
-            val response = executeOverpassWithFallback(query)
+            val query = "[out:json][timeout:8];${trail.osmType}(${trail.osmId});out geom qt;"
+            val response = withTimeout(9_000L) {
+                executeOverpassWithFallback(query)
+            }
             val element = response.elements.firstOrNull() ?: return@withContext emptyList()
             GeoUtils.extractGeometry(element)
         } catch (ce: CancellationException) {
@@ -187,13 +264,13 @@ class TrailRepository(
 
     suspend fun fetchTrailElevation(trail: Trail): TrailElevationProfile? = withContext(Dispatchers.IO) {
         trail.elevationProfile?.let { return@withContext it }
-        elevationMemoryCache[trail.osmKey]?.let { return@withContext it }
+        caches.elevationMemoryCache[trail.osmKey]?.let { return@withContext it }
 
         val cachedEntity = offlineTrailDao.findCachedTrailByKey(trail.osmKey)
         if (cachedEntity != null && cachedEntity.elevationProfileEncoded.isNotBlank()) {
             val decoded = GeometrySerializer.decodeElevationProfile(cachedEntity.elevationProfileEncoded)
             if (decoded != null) {
-                elevationMemoryCache[trail.osmKey] = decoded
+                caches.elevationMemoryCache[trail.osmKey] = decoded
                 return@withContext decoded
             }
         }
@@ -232,7 +309,7 @@ class TrailRepository(
         }
 
         if (profile != null) {
-            elevationMemoryCache[trail.osmKey] = profile
+            caches.elevationMemoryCache[trail.osmKey] = profile
             if (cachedEntity != null) {
                 offlineTrailDao.updateCachedTrailElevation(
                     osmKey = trail.osmKey,
@@ -251,14 +328,13 @@ class TrailRepository(
     ): Result<OfflineRegion> = withContext(Dispatchers.IO) {
         try {
             val regionId = buildRegionId(centerLat, centerLon)
-            val cachedScan = scanMemoryCache[regionId]
-                ?.takeIf { (System.currentTimeMillis() - it.timestampMillis) <= SCAN_CACHE_TTL_MS }
-                ?.result
-            val cachedWithGeometry = cachedScan?.trails?.takeIf { cachedTrails ->
-                cachedTrails.isNotEmpty() && cachedTrails.any { t ->
-                    t.geometry.size >= 2 || t.routeSegments.any { seg -> seg.size >= 2 }
+            val cachedWithGeometry = findFreshCachedScanNear(centerLat, centerLon)
+                ?.trails
+                ?.takeIf { cachedTrails ->
+                    cachedTrails.isNotEmpty() && cachedTrails.any { t ->
+                        t.geometry.size >= 2 || t.routeSegments.any { seg -> seg.size >= 2 }
+                    }
                 }
-            }
 
             val hasFullGeometry: Boolean
             var trails: List<Trail>
@@ -266,7 +342,8 @@ class TrailRepository(
                 hasFullGeometry = true
                 trails = cachedWithGeometry.map { it.copy(isOfflineCached = true) }
             } else {
-                val (elements, fetchedFullGeom) = fetchMtbElementsWithFallback(centerLat, centerLon)
+                val deadlineMs = System.currentTimeMillis() + DEFAULT_SCAN_BUDGET_MS
+                val (elements, fetchedFullGeom) = fetchMtbElementsWithFallback(centerLat, centerLon, deadlineMs)
                 hasFullGeometry = fetchedFullGeom
                 trails = GeoUtils.parseAndGroupElements(
                     elements = elements,
@@ -275,11 +352,13 @@ class TrailRepository(
                     isOfflineCached = true
                 )
 
-                if (trails.size < MIN_PRIMARY_TRAIL_THRESHOLD) {
+                val remainingMs = deadlineMs - System.currentTimeMillis()
+                if (trails.size < MIN_PRIMARY_TRAIL_THRESHOLD && remainingMs >= MIN_FALLBACK_BUDGET_MS) {
                     val fallbackElements = fetchSingletrackFallbackElements(
                         centerLat,
                         centerLon,
-                        preferGeometry = hasFullGeometry
+                        preferGeometry = hasFullGeometry,
+                        remainingMs = remainingMs
                     )
                     val fallbackTrails = GeoUtils.parseAndGroupElements(
                         elements = fallbackElements,
@@ -303,7 +382,7 @@ class TrailRepository(
                     emptyList()
                 }
                 val encodedGeom = GeometrySerializer.encodeSegments(segmentsToSave)
-                val cachedProfile = elevationMemoryCache[trail.osmKey] ?: trail.elevationProfile
+                val cachedProfile = caches.elevationMemoryCache[trail.osmKey] ?: trail.elevationProfile
                 CachedTrailEntity(
                     regionId = regionId,
                     osmKey = trail.osmKey,
@@ -360,18 +439,8 @@ class TrailRepository(
     ): List<Trail> = withContext(Dispatchers.IO) {
         val entities = offlineTrailDao.getTrailsForRegion(regionId)
         entities.map { entity ->
-            val dist = GeoUtils.haversineMiles(
-                referenceLat,
-                referenceLon,
-                entity.centerLat,
-                entity.centerLon
-            )
-            val bearing = GeoUtils.bearingDegrees(
-                referenceLat,
-                referenceLon,
-                entity.centerLat,
-                entity.centerLon
-            )
+            val dist = GeoUtils.haversineMiles(referenceLat, referenceLon, entity.centerLat, entity.centerLon)
+            val bearing = GeoUtils.bearingDegrees(referenceLat, referenceLon, entity.centerLat, entity.centerLon)
             val difficulty = TrailDifficulty.entries.firstOrNull { it.name == entity.difficultyName }
                 ?: TrailDifficulty.UNRATED
             val segments = GeometrySerializer.decodeSegments(entity.geometryEncoded)
@@ -439,7 +508,7 @@ class TrailRepository(
         }
 
         val cacheKey = trimmed.lowercase(Locale.US)
-        val cached = placeSearchCache[cacheKey]
+        val cached = caches.placeSearchCache[cacheKey]
         if (cached != null && (System.currentTimeMillis() - cached.timestampMillis) <= PLACE_CACHE_TTL_MS) {
             val combined = deduplicatePlaces(offlineMatches + cached.places).take(MAX_PLACE_RESULTS)
             return@withContext Result.success(combined)
@@ -450,7 +519,7 @@ class TrailRepository(
                 val photonDeferred = async {
                     try {
                         Result.success(
-                            PhotonClient.service.searchPlaces(query = trimmed).features.mapNotNull(::mapPhotonFeature)
+                            photonService.searchPlaces(query = trimmed).features.mapNotNull(::mapPhotonFeature)
                         )
                     } catch (ce: CancellationException) {
                         throw ce
@@ -461,7 +530,7 @@ class TrailRepository(
                 val nominatimDeferred = async {
                     try {
                         Result.success(
-                            NominatimClient.service.searchPlaces(query = trimmed).mapNotNull(::mapNominatimDto)
+                            nominatimService.searchPlaces(query = trimmed).mapNotNull(::mapNominatimDto)
                         )
                     } catch (ce: CancellationException) {
                         throw ce
@@ -469,14 +538,32 @@ class TrailRepository(
                         Result.failure(e)
                     }
                 }
-                photonDeferred.await() to nominatimDeferred.await()
+
+                // Wait for primary fast geocoder (Photon) first; only grant Nominatim a brief merge window
+                // if Photon already succeeded so rate-limited Nominatim never stalls place search.
+                val photonOutcome = photonDeferred.await()
+                val photonHasResults = photonOutcome.getOrNull()?.isNotEmpty() == true
+                val nominatimOutcome = if (photonHasResults) {
+                    val quickMerged = withTimeoutOrNull(NOMINATIM_MERGE_GRACE_MS) {
+                        nominatimDeferred.await()
+                    }
+                    if (quickMerged == null) {
+                        nominatimDeferred.cancel()
+                        Result.success(emptyList())
+                    } else {
+                        quickMerged
+                    }
+                } else {
+                    nominatimDeferred.await()
+                }
+                photonOutcome to nominatimOutcome
             }
 
             val photonPlaces = photonResult.getOrElse { emptyList() }
             val nominatimPlaces = nominatimResult.getOrElse { emptyList() }
             val remotePlaces = deduplicatePlaces(photonPlaces + nominatimPlaces)
 
-            if (photonResult.isFailure && nominatimResult.isFailure && offlineMatches.isEmpty()) {
+            if (photonResult.isFailure && nominatimPlaces.isEmpty() && offlineMatches.isEmpty()) {
                 return@withContext Result.failure(
                     photonResult.exceptionOrNull()
                         ?: nominatimResult.exceptionOrNull()
@@ -485,7 +572,7 @@ class TrailRepository(
             }
 
             if (remotePlaces.isNotEmpty()) {
-                placeSearchCache[cacheKey] = CachedPlaceEntry(
+                caches.placeSearchCache[cacheKey] = TrailRepositoryCaches.CachedPlaceEntry(
                     places = remotePlaces,
                     timestampMillis = System.currentTimeMillis()
                 )
@@ -508,23 +595,98 @@ class TrailRepository(
         return String.format(Locale.US, "region_%.2f_%.2f", lat, lon)
     }
 
+    private fun findFreshCachedScanNear(lat: Double, lon: Double): TrailScanResult? {
+        val now = System.currentTimeMillis()
+        var bestEntry: TrailRepositoryCaches.CachedScanEntry? = null
+        var bestDist = Double.MAX_VALUE
+        synchronized(caches.scanMemoryCache) {
+            for (entry in caches.scanMemoryCache.values) {
+                if (now - entry.timestampMillis > SCAN_CACHE_TTL_MS) continue
+                val d = GeoUtils.haversineMiles(lat, lon, entry.lat, entry.lon)
+                if (d <= SCAN_CACHE_MATCH_RADIUS_MILES && d < bestDist) {
+                    bestDist = d
+                    bestEntry = entry
+                }
+            }
+        }
+        val matched = bestEntry ?: return null
+        return recomputeDistancesIfNeeded(matched.result, matched.lat, matched.lon, lat, lon)
+    }
+
+    private fun recomputeDistancesIfNeeded(
+        scanResult: TrailScanResult,
+        originLat: Double,
+        originLon: Double,
+        targetLat: Double,
+        targetLon: Double
+    ): TrailScanResult {
+        if (GeoUtils.haversineMiles(originLat, originLon, targetLat, targetLon) < 0.05) {
+            return scanResult
+        }
+        val adjustedTrails = scanResult.trails.map { trail ->
+            val dist = GeoUtils.haversineMiles(targetLat, targetLon, trail.centerLat, trail.centerLon)
+            val bearing = GeoUtils.bearingDegrees(targetLat, targetLon, trail.centerLat, trail.centerLon)
+            trail.copy(
+                distanceFromUserMiles = dist,
+                bearingDegrees = bearing,
+                bearingCardinal = GeoUtils.cardinalDirection(bearing)
+            )
+        }.sortedBy { it.distanceFromUserMiles }
+        return scanResult.copy(trails = adjustedTrails)
+    }
+
+    private fun findInFlightScanNear(lat: Double, lon: Double): TrailRepositoryCaches.InFlightScan? {
+        for (inFlight in caches.inFlightScans.values) {
+            if (GeoUtils.haversineMiles(lat, lon, inFlight.lat, inFlight.lon) <= SCAN_CACHE_MATCH_RADIUS_MILES) {
+                return inFlight
+            }
+        }
+        return null
+    }
+
+    /**
+     * Adaptive 3-tier ladder bounded by [deadlineMillis]:
+     * 1) Full way-geometry + relation-center query (fails fast if area is overloaded).
+     * 2) Immediate downgrade to ultra-fast tags+center query across 20 miles (`out tags center qt;`),
+     *    skipping redundant full-geometry retries that would stall again.
+     * 3) Minimal core MTB tags+center fallback.
+     */
     private suspend fun fetchMtbElementsWithFallback(
         lat: Double,
-        lon: Double
+        lon: Double,
+        deadlineMillis: Long
     ): Pair<List<OverpassElement>, Boolean> {
         val endpoints = OverpassClient.endpointsForLocation(lat, lon)
+        val totalRemaining = (deadlineMillis - System.currentTimeMillis()).coerceAtLeast(2_500L)
+        val tier1Timeout = (totalRemaining * 0.62).toLong().coerceIn(3_200L, 9_500L)
+
         val attempts = listOf(
-            buildPrimaryMtbQuery(lat, lon, includeGeometry = true) to true,
-            buildCoreMtbQuery(lat, lon, includeGeometry = true) to true,
-            buildPrimaryMtbQuery(lat, lon, includeGeometry = false) to false,
-            buildCoreMtbQuery(lat, lon, includeGeometry = false) to false
+            Triple(OverpassQueryBuilder.buildPrimaryMtbQuery(lat, lon, includeGeometry = true), true, tier1Timeout),
+            Triple(OverpassQueryBuilder.buildPrimaryMtbQuery(lat, lon, includeGeometry = false), false, Long.MAX_VALUE),
+            Triple(OverpassQueryBuilder.buildCoreMtbQuery(lat, lon, includeGeometry = false), false, Long.MAX_VALUE)
         )
+
         var lastError: Exception? = null
-        for ((query, hasGeom) in attempts) {
+        for ((index, spec) in attempts.withIndex()) {
+            val (query, hasGeom, maxAttemptMs) = spec
+            val remaining = (deadlineMillis - System.currentTimeMillis())
+            if (index > 0 && remaining <= 750L) break
+            val budget = if (index == 0) {
+                minOf(maxAttemptMs, remaining.coerceAtLeast(2_500L))
+            } else {
+                remaining.coerceAtLeast(1_500L)
+            }
             try {
-                return executeOverpassWithFallback(query, endpoints).elements to hasGeom
+                val response = withTimeout(budget) {
+                    executeOverpassWithFallback(query, endpoints)
+                }
+                return response.elements to hasGeom
             } catch (ce: CancellationException) {
-                throw ce
+                // Only abort all tiers if our parent coroutine was cancelled, not on withTimeout
+                if (ce.javaClass.simpleName != "TimeoutCancellationException") {
+                    throw ce
+                }
+                lastError = IOException("Overpass query timed out after ${budget}ms", ce)
             } catch (e: Exception) {
                 lastError = e
             }
@@ -535,52 +697,43 @@ class TrailRepository(
     private suspend fun fetchSingletrackFallbackElements(
         lat: Double,
         lon: Double,
-        preferGeometry: Boolean
+        preferGeometry: Boolean,
+        remainingMs: Long
     ): List<OverpassElement> {
         val endpoints = OverpassClient.endpointsForLocation(lat, lon)
-        val attempts = buildList {
-            add(buildSingletrackFallbackQuery(lat, lon, radiusMiles = 12.0, includeGeometry = preferGeometry))
-            add(buildSingletrackFallbackQuery(lat, lon, radiusMiles = 8.0, includeGeometry = preferGeometry))
-            if (preferGeometry) {
-                add(buildSingletrackFallbackQuery(lat, lon, radiusMiles = 8.0, includeGeometry = false))
-            }
-        }
-        for (query in attempts) {
-            try {
-                return executeOverpassWithFallback(query, endpoints).elements
-            } catch (ce: CancellationException) {
-                throw ce
-            } catch (_: Exception) {
-                // Try tighter radius / lighter payload
-            }
-        }
-        return emptyList()
-    }
-
-    private fun orderEndpoints(baseEndpoints: List<String>): List<String> {
-        val now = System.currentTimeMillis()
-        val preferred = preferredEndpoint
-        return baseEndpoints.sortedWith(
-            compareBy<String> { (endpointCooldownUntilMs[it] ?: 0L) > now }
-                .thenBy { it != preferred }
+        val query = OverpassQueryBuilder.buildSingletrackFallbackQuery(
+            lat = lat,
+            lon = lon,
+            radiusMiles = 12.0,
+            includeGeometry = preferGeometry
         )
+        return try {
+            withTimeout(remainingMs.coerceIn(2_000L, 6_000L)) {
+                executeOverpassWithFallback(query, endpoints).elements
+            }
+        } catch (ce: CancellationException) {
+            if (ce.javaClass.simpleName != "TimeoutCancellationException") throw ce
+            emptyList()
+        } catch (_: Exception) {
+            emptyList()
+        }
     }
 
     private suspend fun executeOverpassWithFallback(
         query: String,
         baseEndpoints: List<String> = OverpassClient.ENDPOINTS
     ): OverpassResponse = coroutineScope {
-        val endpoints = orderEndpoints(baseEndpoints)
+        val endpoints = mirrorTracker.orderEndpoints(baseEndpoints).take(MAX_MIRRORS_PER_QUERY)
         val resultsChannel = Channel<Pair<String, Result<OverpassResponse>>>(endpoints.size)
         val wakeSignal = Channel<Unit>(endpoints.size)
-        val completedOrEmpty = AtomicInteger(0)
+        val completedOrFailed = AtomicInteger(0)
 
         endpoints.forEachIndexed { index, endpoint ->
             launch {
                 if (index > 0) {
                     val delayMs = index * HEDGE_STAGGER_MS
                     val deadline = System.currentTimeMillis() + delayMs
-                    while (completedOrEmpty.get() < index) {
+                    while (completedOrFailed.get() < index) {
                         val remaining = deadline - System.currentTimeMillis()
                         if (remaining <= 0L) break
                         withTimeoutOrNull(remaining) {
@@ -588,22 +741,23 @@ class TrailRepository(
                         }
                     }
                 }
+                val startMs = System.currentTimeMillis()
                 val attempt = try {
-                    val response = OverpassClient.service.query(url = endpoint, query = query)
+                    val response = overpassService.query(url = endpoint, query = query)
                     if (response.hasRuntimeError()) {
                         throw IOException("Overpass runtime error: ${response.remark}")
                     }
-                    endpointCooldownUntilMs.remove(endpoint)
+                    mirrorTracker.recordSuccess(endpoint, System.currentTimeMillis() - startMs)
                     if (response.elements.isEmpty()) {
-                        completedOrEmpty.incrementAndGet()
+                        completedOrFailed.incrementAndGet()
                         wakeSignal.trySend(Unit)
                     }
                     Result.success(response)
                 } catch (ce: CancellationException) {
                     throw ce
                 } catch (e: Exception) {
-                    endpointCooldownUntilMs[endpoint] = System.currentTimeMillis() + MIRROR_COOLDOWN_MS
-                    completedOrEmpty.incrementAndGet()
+                    mirrorTracker.recordFailure(endpoint, e)
+                    completedOrFailed.incrementAndGet()
                     wakeSignal.trySend(Unit)
                     Result.failure(e)
                 }
@@ -624,10 +778,9 @@ class TrailRepository(
             if (received == null) break
             remainingOutcomes--
 
-            val (endpoint, outcome) = received
+            val (_, outcome) = received
             outcome.onSuccess { response ->
                 if (response.elements.isNotEmpty()) {
-                    preferredEndpoint = endpoint
                     coroutineContext.cancelChildren()
                     return@coroutineScope response
                 } else if (firstEmptyResponse == null) {
@@ -643,95 +796,6 @@ class TrailRepository(
             return@coroutineScope firstEmptyResponse
         }
         throw (lastError as? Exception) ?: IllegalStateException("Overpass query failed")
-    }
-
-    private fun buildOverpassHeaderAndFilter(
-        lat: Double,
-        lon: Double,
-        radiusMiles: Double,
-        timeoutSeconds: Int
-    ): Pair<String, String> {
-        val bbox = GeoUtils.computeBoundingBox(lat, lon, radiusMiles)
-        return if (!bbox.crossesAntimeridian) {
-            "[out:json][timeout:$timeoutSeconds][bbox:${bbox.toOverpassBboxString()}];" to ""
-        } else {
-            val latStr = String.format(Locale.US, "%.5f", lat)
-            val lonStr = String.format(Locale.US, "%.5f", lon)
-            val meters = (radiusMiles * 1609.344).toInt()
-            "[out:json][timeout:$timeoutSeconds];" to "(around:$meters,$latStr,$lonStr)"
-        }
-    }
-
-    private fun buildPrimaryMtbQuery(lat: Double, lon: Double, includeGeometry: Boolean): String {
-        val timeout = if (includeGeometry) 12 else 10
-        val (header, filter) = buildOverpassHeaderAndFilter(
-            lat = lat,
-            lon = lon,
-            radiusMiles = GeoUtils.RADIUS_TWENTY_MILES,
-            timeoutSeconds = timeout
-        )
-        val outClause = if (includeGeometry) "out geom qt;" else "out tags center qt;"
-        return """
-            $header
-            (
-              relation["route"="mtb"]$filter;
-              way["route"="mtb"]$filter;
-              way["mtb:scale"]$filter;
-              way["mtb:scale:imba"]$filter;
-              way["mtb:type"]$filter;
-              way["mtb"~"^(yes|designated|official|permissive|trail)$"]$filter;
-              way["highway"="path"]["bicycle"="designated"]$filter;
-            );
-            $outClause
-        """.trimIndent()
-    }
-
-    private fun buildCoreMtbQuery(lat: Double, lon: Double, includeGeometry: Boolean): String {
-        val timeout = if (includeGeometry) 10 else 9
-        val (header, filter) = buildOverpassHeaderAndFilter(
-            lat = lat,
-            lon = lon,
-            radiusMiles = GeoUtils.RADIUS_TWENTY_MILES,
-            timeoutSeconds = timeout
-        )
-        val outClause = if (includeGeometry) "out geom qt;" else "out tags center qt;"
-        return """
-            $header
-            (
-              relation["route"="mtb"]$filter;
-              way["route"="mtb"]$filter;
-              way["mtb:scale"]$filter;
-              way["mtb:scale:imba"]$filter;
-              way["mtb:type"]$filter;
-              way["mtb"~"^(yes|designated|official|permissive|trail)$"]$filter;
-            );
-            $outClause
-        """.trimIndent()
-    }
-
-    private fun buildSingletrackFallbackQuery(
-        lat: Double,
-        lon: Double,
-        radiusMiles: Double = 12.0,
-        includeGeometry: Boolean
-    ): String {
-        val timeout = if (includeGeometry) 10 else 8
-        val (header, filter) = buildOverpassHeaderAndFilter(
-            lat = lat,
-            lon = lon,
-            radiusMiles = radiusMiles,
-            timeoutSeconds = timeout
-        )
-        val outClause = if (includeGeometry) "out geom qt;" else "out tags center qt;"
-        return """
-            $header
-            (
-              way["highway"="path"]["bicycle"~"^(yes|permissive)$"]["name"]$filter;
-              way["highway"="track"]["name"]["bicycle"!="no"]["access"!="private"]$filter;
-              way["highway"="path"]["name"]["surface"~"^(dirt|ground|earth|rock|gravel|unpaved|fine_gravel|compacted)$"]["bicycle"!="no"]$filter;
-            );
-            $outClause
-        """.trimIndent()
     }
 
     private fun mapPhotonFeature(feature: PhotonFeature): LocationPlace? {
@@ -813,16 +877,18 @@ class TrailRepository(
     )
 
     internal companion object {
-        private const val MAX_ELEVATION_CACHE_ENTRIES = 150
-        private const val MAX_SCAN_CACHE_ENTRIES = 12
+        private val sharedCaches = TrailRepositoryCaches()
         private const val SCAN_CACHE_TTL_MS = 5 * 60_000L
-        private const val MAX_PLACE_CACHE_ENTRIES = 40
+        private const val SCAN_CACHE_MATCH_RADIUS_MILES = 1.25
         private const val PLACE_CACHE_TTL_MS = 10 * 60_000L
         private const val MAX_PLACE_RESULTS = 10
-        private const val HEDGE_STAGGER_MS = 700L
-        private const val MIRROR_COOLDOWN_MS = 60_000L
-        private const val EMPTY_VERIFY_WAIT_MS = 3_500L
+        private const val NOMINATIM_MERGE_GRACE_MS = 350L
+        private const val HEDGE_STAGGER_MS = 1_600L
+        private const val EMPTY_VERIFY_WAIT_MS = 1_200L
+        private const val MAX_MIRRORS_PER_QUERY = 3
         private const val MIN_PRIMARY_TRAIL_THRESHOLD = 5
+        private const val DEFAULT_SCAN_BUDGET_MS = 15_000L
+        private const val MIN_FALLBACK_BUDGET_MS = 2_200L
 
         private val COORDINATE_QUERY_REGEX = Regex(
             """^\s*(-?\d{1,2}(?:\.\d+)?)\s*[,;\s]\s*(-?\d{1,3}(?:\.\d+)?)\s*$"""

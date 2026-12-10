@@ -101,7 +101,8 @@ class LocationProvider(private val context: Context) {
         val current = if (isRecentAccurateLastKnown) {
             lastKnown
         } else {
-            val liveFix = withTimeoutOrNull(4000L) {
+            val fixTimeout = if (lastKnown != null) 2_500L else 4_000L
+            val liveFix = withTimeoutOrNull(fixTimeout) {
                 fetchCurrentFix()
             }?.takeIf(::isValidLocation)
             liveFix ?: pickBetterLocation(lastKnown, getPlatformLastKnownLocation())
@@ -222,7 +223,7 @@ class LocationProvider(private val context: Context) {
         try {
             if (Geocoder.isPresent()) {
                 val geocoder = Geocoder(context, Locale.getDefault())
-                val formatted = withTimeoutOrNull(2000L) {
+                val formatted = withTimeoutOrNull(1_200L) {
                     @Suppress("DEPRECATION")
                     val addresses = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                         suspendCancellableCoroutine { cont ->

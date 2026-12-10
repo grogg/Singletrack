@@ -24,6 +24,8 @@ import com.example.domain.model.OfflineRegion
 import com.example.domain.model.RecordedRide
 import com.example.domain.model.Trail
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeoutOrNull
@@ -89,7 +91,7 @@ class DefaultCarTrailDataSource(
             }
         }
 
-        return when (val locationResult = resolveCarLocation(resolveLabel = true)) {
+        return when (val locationResult = resolveCarLocation(resolveLabel = false)) {
             DeviceLocationResult.PermissionMissing -> {
                 fallbackOfflineFeed(hasLiveLocation = false) ?: CarTrailFeed.PermissionMissing
             }
@@ -97,22 +99,32 @@ class DefaultCarTrailDataSource(
                 fallbackOfflineFeed(hasLiveLocation = locationPermissionGranted)
                     ?: CarTrailFeed.LocationUnavailable
             }
-            is DeviceLocationResult.Success -> {
+            is DeviceLocationResult.Success -> coroutineScope {
+                val labelDeferred = async {
+                    locationProvider.reverseGeocodeLabel(locationResult.lat, locationResult.lon)
+                }
                 val scanResult = withTimeoutOrNull(CAR_ONLINE_FETCH_TIMEOUT_MS) {
                     trailRepository.fetchTrailsNear(
                         lat = locationResult.lat,
                         lon = locationResult.lon,
-                        forceRefresh = forceRefresh
+                        forceRefresh = forceRefresh,
+                        timeoutBudgetMs = CAR_SCAN_BUDGET_MS
                     )
                 }
 
                 if (scanResult == null) {
-                    return fallbackOfflineFeed(
+                    labelDeferred.cancel()
+                    return@coroutineScope fallbackOfflineFeed(
                         hasLiveLocation = true,
                         referenceLat = locationResult.lat,
                         referenceLon = locationResult.lon
                     ) ?: CarTrailFeed.Error("Trail lookup timed out. Check connection or browse Offline Regions.")
                 }
+
+                val resolvedLabel = withTimeoutOrNull(250L) {
+                    labelDeferred.await()
+                } ?: locationResult.label
+                labelDeferred.cancel()
 
                 scanResult.fold(
                     onSuccess = { scan ->
@@ -128,7 +140,7 @@ class DefaultCarTrailDataSource(
                             }
                         }
                         CarTrailFeed.Loaded(
-                            originLabel = scan.offlineRegionName ?: locationResult.label,
+                            originLabel = scan.offlineRegionName ?: resolvedLabel,
                             originLat = locationResult.lat,
                             originLon = locationResult.lon,
                             trails = scan.trails,
@@ -324,6 +336,7 @@ class DefaultCarTrailDataSource(
     }
 
     private companion object {
+        const val CAR_SCAN_BUDGET_MS = 6_400L
         const val CAR_ONLINE_FETCH_TIMEOUT_MS = 7_500L
         const val CAR_HARDWARE_LOCATION_TIMEOUT_MS = 1_200L
     }
