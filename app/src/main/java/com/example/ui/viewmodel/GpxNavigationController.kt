@@ -13,6 +13,7 @@ import com.example.data.location.RideTracker
 import com.example.data.repository.GpxNavigationEngine
 import com.example.domain.model.GpxNavigationState
 import com.example.domain.model.RideRecordingStatus
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -36,6 +37,7 @@ internal class GpxNavigationController(
 ) {
     private var gpxNavGpsJob: Job? = null
     private var gpxInitFixJob: Job? = null
+    private var gpxLoadJob: Job? = null
 
     fun loadSavedTrackOnStartup() {
         scope.launch {
@@ -52,10 +54,15 @@ internal class GpxNavigationController(
         }
     }
 
-    fun selectGpxFile(uri: Uri) {
-        scope.launch {
-            val parsed = withContext(Dispatchers.IO) {
-                GpxTrackParser.parseFromUri(application, uri)
+    fun selectGpxFile(uri: Uri, openViewer: Boolean = false) {
+        gpxLoadJob?.cancel()
+        gpxLoadJob = scope.launch {
+            val parsed = try {
+                withContext(Dispatchers.IO) {
+                    GpxTrackParser.parseFromUri(application, uri)
+                }
+            } catch (ce: CancellationException) {
+                throw ce
             }
             parsed.onSuccess { track ->
                 gpxInitFixJob?.cancel()
@@ -64,9 +71,17 @@ internal class GpxNavigationController(
                 withContext(Dispatchers.IO) {
                     gpxTrackStorage.saveActiveTrack(track)
                 }
-                uiState.update {
-                    it.copy(
-                        gpxNavigation = GpxNavigationEngine.idleState(track),
+                val idleNav = GpxNavigationEngine.idleState(track)
+                uiState.update { state ->
+                    val nextNav = if (openViewer) idleNav.copy(isFullScreenMap = true) else idleNav
+                    state.copy(
+                        currentDestination = if (openViewer) AppDestination.RIDE else state.currentDestination,
+                        selectedTrail = if (openViewer) null else state.selectedTrail,
+                        selectedRide = if (openViewer) null else state.selectedRide,
+                        isFullScreenMap = if (openViewer) false else state.isFullScreenMap,
+                        isFullScreenRideMap = if (openViewer) false else state.isFullScreenRideMap,
+                        isRecordingScreenOpen = if (openViewer) false else state.isRecordingScreenOpen,
+                        gpxNavigation = nextNav,
                         snackbarMessage = "Loaded GPX route \"${track.name}\" (${track.points.size} pts)"
                     )
                 }
@@ -247,6 +262,7 @@ internal class GpxNavigationController(
     }
 
     fun clear() {
+        gpxLoadJob?.cancel()
         gpxInitFixJob?.cancel()
         gpxNavGpsJob?.cancel()
     }

@@ -21,6 +21,20 @@ interface OfflineTrailDao {
     @Query("SELECT * FROM cached_trails WHERE osmKey = :osmKey LIMIT 1")
     suspend fun findCachedTrailByKey(osmKey: String): CachedTrailEntity?
 
+    @Query(
+        """
+        SELECT * FROM cached_trails
+        WHERE centerLat BETWEEN :minLat AND :maxLat
+          AND centerLon BETWEEN :minLon AND :maxLon
+        """
+    )
+    suspend fun getCachedTrailsInBounds(
+        minLat: Double,
+        maxLat: Double,
+        minLon: Double,
+        maxLon: Double
+    ): List<CachedTrailEntity>
+
     @Query("UPDATE cached_trails SET elevationGainFeet = :gainFeet, elevationProfileEncoded = :profileEncoded WHERE osmKey = :osmKey")
     suspend fun updateCachedTrailElevation(osmKey: String, gainFeet: Int?, profileEncoded: String)
 

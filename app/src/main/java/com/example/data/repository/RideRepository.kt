@@ -3,9 +3,12 @@ package com.example.data.repository
 import com.example.data.local.GeometrySerializer
 import com.example.data.local.OfflineTrailDao
 import com.example.data.local.RideEntity
+import com.example.domain.model.GeoPoint
 import com.example.domain.model.RecordedRide
+import com.example.domain.model.Trail
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 
@@ -13,10 +16,36 @@ class RideRepository(
     private val dao: OfflineTrailDao
 ) {
     fun observeRecordedRides(): Flow<List<RecordedRide>> {
-        return dao.observeRides().map { list ->
-            list.map { it.toDomain() }
-        }
+        return dao.observeRides()
+            .map { list -> list.map { it.toDomain() } }
+            .flowOn(Dispatchers.Default)
     }
+
+    suspend fun getOfflineTrailsNearRoute(routePoints: List<GeoPoint>): List<Trail> =
+        withContext(Dispatchers.IO) {
+            if (routePoints.isEmpty()) return@withContext emptyList()
+            var minLat = Double.POSITIVE_INFINITY
+            var maxLat = Double.NEGATIVE_INFINITY
+            var minLon = Double.POSITIVE_INFINITY
+            var maxLon = Double.NEGATIVE_INFINITY
+            for (pt in routePoints) {
+                if (pt.lat < minLat) minLat = pt.lat
+                if (pt.lat > maxLat) maxLat = pt.lat
+                if (pt.lon < minLon) minLon = pt.lon
+                if (pt.lon > maxLon) maxLon = pt.lon
+            }
+            val refLat = (minLat + maxLat) * 0.5
+            val refLon = (minLon + maxLon) * 0.5
+            val padDeg = 0.45
+            dao.getCachedTrailsInBounds(
+                minLat = (minLat - padDeg).coerceAtLeast(-90.0),
+                maxLat = (maxLat + padDeg).coerceAtMost(90.0),
+                minLon = (minLon - padDeg).coerceAtLeast(-180.0),
+                maxLon = (maxLon + padDeg).coerceAtMost(180.0)
+            )
+                .distinctBy { it.osmKey }
+                .map { it.toDomainTrail(refLat, refLon) }
+        }
 
     suspend fun saveRide(ride: RecordedRide) = withContext(Dispatchers.IO) {
         dao.insertRide(ride.toEntity())

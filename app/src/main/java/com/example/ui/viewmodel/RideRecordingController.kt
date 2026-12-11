@@ -49,6 +49,8 @@ internal class RideRecordingController(
 ) {
     private var rideTimerJob: Job? = null
     private var rideGpsJob: Job? = null
+    private var hasExplicitTrailName: Boolean = false
+    private var lastTrailMatchPointCount: Int = 0
     private val rideAccumulator = RideRecordingAccumulator()
 
     fun startRideForTrail(trail: Trail) {
@@ -75,6 +77,8 @@ internal class RideRecordingController(
             return
         }
         rideAccumulator.reset()
+        hasExplicitTrailName = !trailName.isNullOrBlank()
+        lastTrailMatchPointCount = 0
         voiceCueAlertEngine.resetRideMilestones()
         onConnectPairedSensors()
         val paired = bleSensorManager.sensorState.value.pairedSensor
@@ -130,6 +134,8 @@ internal class RideRecordingController(
         rideTimerJob?.cancel()
         rideGpsJob?.cancel()
         rideAccumulator.reset()
+        hasExplicitTrailName = false
+        lastTrailMatchPointCount = 0
         voiceCueAlertEngine.resetRideMilestones()
         if (!uiState.value.gpxNavigation.isNavigating) {
             voiceCueSpeaker.stop()
@@ -149,6 +155,10 @@ internal class RideRecordingController(
         val current = uiState.value.activeRide
         if (current.status == RideRecordingStatus.IDLE) return
 
+        val explicitTrail = hasExplicitTrailName
+        hasExplicitTrailName = false
+        lastTrailMatchPointCount = 0
+
         rideTimerJob?.cancel()
         rideGpsJob?.cancel()
         voiceCueAlertEngine.resetRideMilestones()
@@ -156,7 +166,7 @@ internal class RideRecordingController(
             voiceCueSpeaker.stop()
         }
 
-        val ride = rideAccumulator.finishAndBuildRecordedRide(current)
+        val baseRide = rideAccumulator.finishAndBuildRecordedRide(current)
 
         uiState.update {
             it.copy(
@@ -168,12 +178,17 @@ internal class RideRecordingController(
         RideRecordingService.stopNotification(application)
 
         scope.launch {
-            rideRepository.saveRide(ride)
+            val resolvedRide = resolveRideTrailMetadata(
+                ride = baseRide,
+                hadExplicitTrailName = explicitTrail,
+                activeTrails = uiState.value.trails
+            )
+            rideRepository.saveRide(resolvedRide)
             val state = uiState.value
             val willAutoHealthConnect = state.autoSyncToHealthConnect && state.healthConnectStatus.permissionsGranted
 
             if (willAutoHealthConnect) {
-                syncRideToHealthConnect(ride)
+                syncRideToHealthConnect(resolvedRide)
             } else {
                 val msg = if (state.healthConnectStatus.permissionsGranted) {
                     "Ride saved!"
@@ -183,6 +198,26 @@ internal class RideRecordingController(
                 uiState.update { it.copy(snackbarMessage = msg) }
             }
         }
+    }
+
+    private suspend fun resolveRideTrailMetadata(
+        ride: RecordedRide,
+        hadExplicitTrailName: Boolean,
+        activeTrails: List<Trail>
+    ): RecordedRide {
+        if (hadExplicitTrailName || ride.routePoints.isEmpty()) return ride
+        val offlineCandidates = rideRepository.getOfflineTrailsNearRoute(ride.routePoints)
+        val combinedCandidates = (activeTrails + offlineCandidates).distinctBy { it.osmKey }
+        val matchedNames = RideTrailMatcher.matchTrailNames(ride.routePoints, combinedCandidates)
+            ?: ride.trailName?.takeIf { it.isNotBlank() }
+            ?: return ride
+
+        val updatedTitle = if (ride.title == "Mountain Bike Ride" || ride.trailName.isNullOrBlank()) {
+            "$matchedNames Ride"
+        } else {
+            ride.title
+        }
+        return ride.copy(title = updatedTitle, trailName = matchedNames)
     }
 
     fun refreshHealthConnectStatus() {
@@ -373,6 +408,7 @@ internal class RideRecordingController(
 
         var gpxTransition: Pair<GpxNavigationState, GpxNavigationState>? = null
         var updatedRideSnapshot: ActiveRideMetrics? = null
+        var matchedTrailChanged = false
 
         uiState.update { state ->
             val current = state.activeRide
@@ -394,12 +430,27 @@ internal class RideRecordingController(
                 prevGpxNav
             }
 
-            val updatedRide = rideAccumulator.applyLocationDelta(
+            var updatedRide = rideAccumulator.applyLocationDelta(
                 current = current,
                 delta = delta,
                 usingWheelSensor = usingWheelSensor,
                 bleLiveSpeedMph = state.bleSensorState.liveSpeedMph
             )
+
+            val pts = delta.pointsSnapshot
+            if (!hasExplicitTrailName &&
+                pts != null &&
+                state.trails.isNotEmpty() &&
+                (updatedRide.targetTrailName.isNullOrBlank() || pts.size - lastTrailMatchPointCount >= 5)
+            ) {
+                lastTrailMatchPointCount = pts.size
+                val detectedTrail = RideTrailMatcher.matchTrailNames(pts, state.trails)
+                if (!detectedTrail.isNullOrBlank() && detectedTrail != updatedRide.targetTrailName) {
+                    updatedRide = updatedRide.copy(targetTrailName = detectedTrail)
+                    matchedTrailChanged = true
+                }
+            }
+
             updatedRideSnapshot = updatedRide
 
             state.copy(
@@ -408,6 +459,9 @@ internal class RideRecordingController(
             )
         }
 
+        if (matchedTrailChanged) {
+            syncRecordingNotification()
+        }
         updatedRideSnapshot?.let { maybeSpeakDistanceMilestone(it) }
         gpxTransition?.let { (prev, next) -> onGpxTransitionDuringRide(prev, next) }
     }

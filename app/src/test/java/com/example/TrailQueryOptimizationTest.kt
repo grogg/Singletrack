@@ -333,6 +333,12 @@ class TrailQueryOptimizationTest {
         override suspend fun getAllRegionsOnce(): List<OfflineRegionEntity> = emptyList()
         override suspend fun getTrailsForRegion(regionId: String): List<CachedTrailEntity> = emptyList()
         override suspend fun findCachedTrailByKey(osmKey: String): CachedTrailEntity? = null
+        override suspend fun getCachedTrailsInBounds(
+            minLat: Double,
+            maxLat: Double,
+            minLon: Double,
+            maxLon: Double
+        ): List<CachedTrailEntity> = emptyList()
         override suspend fun updateCachedTrailElevation(osmKey: String, gainFeet: Int?, profileEncoded: String) = Unit
         override suspend fun insertRegion(region: OfflineRegionEntity) = Unit
         override suspend fun insertTrails(trails: List<CachedTrailEntity>) = Unit

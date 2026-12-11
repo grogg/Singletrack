@@ -147,6 +147,16 @@ internal fun LiveRideRecorderCard(
                 style = MaterialTheme.typography.displaySmall,
                 modifier = Modifier.align(Alignment.CenterHorizontally)
             )
+            if (activeRide.status != RideRecordingStatus.IDLE && activeRide.startTimeMillis > 0L) {
+                Text(
+                    text = "Started ${FormatUtils.formatTimeOnly(activeRide.startTimeMillis)}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier
+                        .align(Alignment.CenterHorizontally)
+                        .testTag("ride_card_start_time")
+                )
+            }
 
             FlowRow(
                 modifier = Modifier.fillMaxWidth(),

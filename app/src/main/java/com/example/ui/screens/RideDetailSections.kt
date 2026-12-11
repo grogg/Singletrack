@@ -56,7 +56,7 @@ internal fun RideDetailHeroHeader(ride: RecordedRide) {
             style = MaterialTheme.typography.headlineMedium
         )
         Text(
-            text = FormatUtils.formatTimestamp(ride.startTimeMillis),
+            text = FormatUtils.formatDateTimeRange(ride.startTimeMillis, ride.endTimeMillis),
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
@@ -138,6 +138,22 @@ internal fun RideDetailStatsGrid(
     measurementUnit: MeasurementUnit
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            RideDetailStatCard(
+                label = "Start Time",
+                value = FormatUtils.formatTimeOnly(ride.startTimeMillis),
+                modifier = Modifier.weight(1f)
+            )
+            RideDetailStatCard(
+                label = "End Time",
+                value = FormatUtils.formatTimeOnly(ride.endTimeMillis),
+                modifier = Modifier.weight(1f)
+            )
+        }
+
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(10.dp)

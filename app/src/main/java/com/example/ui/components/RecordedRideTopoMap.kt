@@ -233,23 +233,33 @@ fun RecordedRideTopoMap(
             Column(
                 modifier = Modifier
                     .align(Alignment.TopStart)
-                    .padding(12.dp),
+                    .padding(start = 12.dp, top = 12.dp, bottom = 12.dp, end = 108.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                Row(
+                Column(
                     modifier = Modifier
                         .clip(RoundedCornerShape(12.dp))
                         .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.92f))
                         .padding(horizontal = 12.dp, vertical = 7.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
+                    val label = ride.trailName?.takeIf { it.isNotBlank() } ?: ride.title
+                    if (label.isNotBlank()) {
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    val durationStr = FormatUtils.formatDuration(ride.durationSeconds)
                     val distStr = FormatUtils.formatDistance(ride.distanceMiles, measurementUnit, decimals = 2)
                     val speedStr = FormatUtils.formatSpeed(ride.avgSpeedMph, measurementUnit)
                     Text(
-                        text = "$distStr • $speedStr • ${routePoints.size} pts",
+                        text = "$durationStr • $distStr • $speedStr",
                         style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurface,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )

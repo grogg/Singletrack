@@ -49,10 +49,12 @@ object GpxExporter {
             append(
                 String.format(
                     Locale.US,
-                    "Distance: %.2f mi, Avg Speed: %.1f mph, Elevation Gain: %.0f ft",
+                    "Distance: %.2f mi, Duration: %ds, Avg Speed: %.1f mph, Elevation Gain: %.0f ft, Ended: %s",
                     ride.distanceMiles,
+                    ride.durationSeconds,
                     ride.avgSpeedMph,
-                    ride.elevationGainFeet
+                    ride.elevationGainFeet,
+                    Instant.ofEpochMilli(ride.endTimeMillis).toString()
                 )
             )
             if (ride.avgCadenceRpm != null) {

@@ -264,6 +264,7 @@ class TrailViewModel(application: Application) : AndroidViewModel(application) {
     fun closeRecordingScreen() = _uiState.update { it.copy(isRecordingScreenOpen = false) }
 
     fun selectGpxFile(uri: Uri) = gpxController.selectGpxFile(uri)
+    fun openExternalGpxFile(uri: Uri) = gpxController.selectGpxFile(uri, openViewer = true)
     fun startGpxNavigation() = gpxController.startGpxNavigation()
     fun stopGpxNavigation() = gpxController.stopGpxNavigation(clearTrack = false)
     fun reverseGpxTrack() = gpxController.reverseGpxTrack()

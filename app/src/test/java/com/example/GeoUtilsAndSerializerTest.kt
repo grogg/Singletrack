@@ -32,6 +32,7 @@ import com.example.domain.model.TrailDifficulty
 import com.example.domain.model.TrailElevationProfile
 import com.example.domain.model.TrailSortOrder
 import com.example.ui.components.FormatUtils
+import com.example.ui.viewmodel.RideTrailMatcher
 import com.example.ui.viewmodel.applyTrailFiltersAndSort
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -39,6 +40,8 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.Locale
+import java.util.TimeZone
 
 class GeoUtilsAndSerializerTest {
 
@@ -1185,5 +1188,104 @@ class GeoUtilsAndSerializerTest {
 
         val cleanEmpty = OverpassResponse(remark = null, elements = emptyList())
         assertFalse(cleanEmpty.hasRuntimeError())
+    }
+
+    @Test
+    fun formatUtils_formatsTimeOnlyAndDateTimeRanges() {
+        val prevTz = TimeZone.getDefault()
+        val prevLocale = Locale.getDefault()
+        try {
+            TimeZone.setDefault(TimeZone.getTimeZone("UTC"))
+            Locale.setDefault(Locale.US)
+
+            val startSameDay = java.time.ZonedDateTime.of(
+                2026, 12, 11, 13, 15, 0, 0, java.time.ZoneOffset.UTC
+            ).toInstant().toEpochMilli()
+            val endSameDay = java.time.ZonedDateTime.of(
+                2026, 12, 11, 14, 42, 0, 0, java.time.ZoneOffset.UTC
+            ).toInstant().toEpochMilli()
+
+            assertEquals("1:15 PM", FormatUtils.formatTimeOnly(startSameDay))
+            assertEquals("2:42 PM", FormatUtils.formatTimeOnly(endSameDay))
+            assertEquals(
+                "Dec 11, 2026 • 1:15 PM – 2:42 PM",
+                FormatUtils.formatDateTimeRange(startSameDay, endSameDay)
+            )
+
+            val startLateNight = java.time.ZonedDateTime.of(
+                2026, 12, 11, 23, 30, 0, 0, java.time.ZoneOffset.UTC
+            ).toInstant().toEpochMilli()
+            val endNextMorning = java.time.ZonedDateTime.of(
+                2026, 12, 12, 0, 15, 0, 0, java.time.ZoneOffset.UTC
+            ).toInstant().toEpochMilli()
+
+            assertEquals(
+                "Dec 11, 2026 • 11:30 PM – Dec 12, 12:15 AM",
+                FormatUtils.formatDateTimeRange(startLateNight, endNextMorning)
+            )
+        } finally {
+            TimeZone.setDefault(prevTz)
+            Locale.setDefault(prevLocale)
+        }
+    }
+
+    @Test
+    fun rideTrailMatcher_identifiesMultipleRiddenTrailsInOrderAndIgnoresFarTrails() {
+        fun sampleTrail(
+            id: Long,
+            name: String,
+            geometry: List<GeoPoint>
+        ) = Trail(
+            osmKey = "way/$id",
+            osmType = "way",
+            osmId = id,
+            name = name,
+            difficulty = TrailDifficulty.INTERMEDIATE,
+            rawDifficultyTag = "mtb:scale=1",
+            surface = "Dirt",
+            centerLat = geometry.first().lat,
+            centerLon = geometry.first().lon,
+            distanceFromUserMiles = 0.5,
+            bearingDegrees = 0.0,
+            bearingCardinal = "N",
+            lengthMiles = 1.5,
+            operatorName = null,
+            networkName = null,
+            description = null,
+            oneway = null,
+            uphillScale = null,
+            isDesignatedMtb = true,
+            geometry = geometry,
+            routeSegments = listOf(geometry)
+        )
+
+        val trailFirst = sampleTrail(
+            1L,
+            "Hymasa",
+            listOf(GeoPoint(38.5320, -109.5910), GeoPoint(38.5360, -109.5910))
+        )
+        val trailSecond = sampleTrail(
+            2L,
+            "Captain Ahab",
+            listOf(GeoPoint(38.5360, -109.5910), GeoPoint(38.5400, -109.5910))
+        )
+        val farTrail = sampleTrail(
+            3L,
+            "Unrelated Ridge",
+            listOf(GeoPoint(38.7000, -109.5000), GeoPoint(38.7050, -109.5000))
+        )
+
+        val rideRoute = listOf(
+            GeoPoint(38.5325, -109.5910),
+            GeoPoint(38.5345, -109.5910),
+            GeoPoint(38.5375, -109.5910),
+            GeoPoint(38.5395, -109.5910)
+        )
+
+        val matched = RideTrailMatcher.matchTrailNames(
+            routePoints = rideRoute,
+            candidateTrails = listOf(farTrail, trailSecond, trailFirst)
+        )
+        assertEquals("Hymasa, Captain Ahab", matched)
     }
 }

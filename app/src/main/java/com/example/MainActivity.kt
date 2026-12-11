@@ -2,6 +2,7 @@ package com.example
 
 import android.Manifest
 import android.content.Intent
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -35,6 +36,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.data.bluetooth.BleCyclingSensorManager
 import com.example.data.export.GpxExporter
+import com.example.data.export.GpxTrackParser
 import com.example.data.health.HealthConnectSyncManager
 import com.example.data.location.RideRecordingService
 import com.example.domain.model.RecordedRide
@@ -54,18 +56,24 @@ import com.example.ui.viewmodel.AppDestination
 import com.example.ui.viewmodel.BlePermissionAction
 import com.example.ui.viewmodel.TrailViewModel
 
+data class PendingGpxOpenRequest(val uri: Uri, val token: Long)
+
 class MainActivity : ComponentActivity() {
     private var openRecordingFromNotification by mutableStateOf(false)
+    private var pendingGpxOpenRequest by mutableStateOf<PendingGpxOpenRequest?>(null)
+    private var nextGpxToken = 0L
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        handleNotificationIntent(intent)
+        handleIncomingIntent(intent, allowGpxOpen = savedInstanceState == null)
         EdgeToEdgeCompat.enable(this)
         setContent {
             SingletrackTheme {
                 SingletrackApp(
                     openRecordingFromNotification = openRecordingFromNotification,
-                    onConsumedOpenRecordingIntent = { openRecordingFromNotification = false }
+                    onConsumedOpenRecordingIntent = { openRecordingFromNotification = false },
+                    pendingGpxOpenRequest = pendingGpxOpenRequest,
+                    onConsumedGpxOpenIntent = { pendingGpxOpenRequest = null }
                 )
             }
         }
@@ -74,13 +82,19 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        handleNotificationIntent(intent)
+        handleIncomingIntent(intent, allowGpxOpen = true)
     }
 
-    private fun handleNotificationIntent(intent: Intent?) {
+    private fun handleIncomingIntent(intent: Intent?, allowGpxOpen: Boolean) {
         if (intent?.getBooleanExtra(RideRecordingService.EXTRA_OPEN_RECORDING_COCKPIT, false) == true) {
             openRecordingFromNotification = true
             intent.removeExtra(RideRecordingService.EXTRA_OPEN_RECORDING_COCKPIT)
+        }
+        if (allowGpxOpen) {
+            GpxTrackParser.extractIncomingGpxUri(intent)?.let { uri ->
+                nextGpxToken += 1L
+                pendingGpxOpenRequest = PendingGpxOpenRequest(uri = uri, token = nextGpxToken)
+            }
         }
     }
 }
@@ -89,7 +103,9 @@ class MainActivity : ComponentActivity() {
 fun SingletrackApp(
     viewModel: TrailViewModel = viewModel(),
     openRecordingFromNotification: Boolean = false,
-    onConsumedOpenRecordingIntent: () -> Unit = {}
+    onConsumedOpenRecordingIntent: () -> Unit = {},
+    pendingGpxOpenRequest: PendingGpxOpenRequest? = null,
+    onConsumedGpxOpenIntent: () -> Unit = {}
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val context = LocalContext.current
@@ -185,6 +201,12 @@ fun SingletrackApp(
             viewModel.openRecordingScreen()
             onConsumedOpenRecordingIntent()
         }
+    }
+
+    LaunchedEffect(pendingGpxOpenRequest?.token) {
+        val request = pendingGpxOpenRequest ?: return@LaunchedEffect
+        viewModel.openExternalGpxFile(request.uri)
+        onConsumedGpxOpenIntent()
     }
 
     LaunchedEffect(state.activeRide.status) {

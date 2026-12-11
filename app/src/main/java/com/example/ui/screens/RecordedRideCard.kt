@@ -19,6 +19,7 @@ import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.Map
+import androidx.compose.material.icons.filled.Route
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material3.Card
@@ -72,7 +73,7 @@ internal fun RecordedRideCard(
                 Column(modifier = Modifier.weight(1f)) {
                     Text(text = ride.title, style = MaterialTheme.typography.titleMedium)
                     Text(
-                        text = FormatUtils.formatTimestamp(ride.startTimeMillis),
+                        text = FormatUtils.formatDateTimeRange(ride.startTimeMillis, ride.endTimeMillis),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -96,13 +97,33 @@ internal fun RecordedRideCard(
                 }
             }
 
+            val trailLabel = ride.trailName?.trim()?.takeIf { it.isNotEmpty() }
             val hasCscSensor = !ride.sensorName.isNullOrBlank()
             val hasHrSensor = !ride.hrSensorName.isNullOrBlank()
-            if (hasCscSensor || hasHrSensor) {
+            if (trailLabel != null || hasCscSensor || hasHrSensor) {
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
+                    trailLabel?.let { trail ->
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            modifier = Modifier.testTag("ride_card_trail_${ride.id}")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Route,
+                                contentDescription = null,
+                                modifier = Modifier.size(14.dp),
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                            Text(
+                                text = "Trail: $trail",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    }
                     ride.sensorName?.takeIf { it.isNotBlank() }?.let { sensor ->
                         Row(
                             verticalAlignment = Alignment.CenterVertically,

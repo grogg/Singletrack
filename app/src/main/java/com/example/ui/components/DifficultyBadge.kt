@@ -152,16 +152,36 @@ object FormatUtils {
     @Volatile
     private var cachedTimestampFormatter: DateTimeFormatter? = null
 
-    private fun timestampFormatter(): DateTimeFormatter {
+    @Volatile
+    private var cachedTimeOnlyFormatter: DateTimeFormatter? = null
+
+    @Volatile
+    private var cachedShortDateTimeFormatter: DateTimeFormatter? = null
+
+    private fun refreshLocaleFormatters(): Locale {
         val current = Locale.getDefault()
-        val existing = cachedTimestampFormatter
-        if (existing != null && cachedLocale == current) {
-            return existing
-        }
-        return DateTimeFormatter.ofPattern("MMM d, yyyy • h:mm a", current).also {
+        if (cachedLocale != current) {
+            cachedTimestampFormatter = DateTimeFormatter.ofPattern("MMM d, yyyy • h:mm a", current)
+            cachedTimeOnlyFormatter = DateTimeFormatter.ofPattern("h:mm a", current)
+            cachedShortDateTimeFormatter = DateTimeFormatter.ofPattern("MMM d, h:mm a", current)
             cachedLocale = current
-            cachedTimestampFormatter = it
         }
+        return current
+    }
+
+    private fun timestampFormatter(): DateTimeFormatter {
+        refreshLocaleFormatters()
+        return cachedTimestampFormatter ?: DateTimeFormatter.ofPattern("MMM d, yyyy • h:mm a", Locale.getDefault())
+    }
+
+    private fun timeOnlyFormatter(): DateTimeFormatter {
+        refreshLocaleFormatters()
+        return cachedTimeOnlyFormatter ?: DateTimeFormatter.ofPattern("h:mm a", Locale.getDefault())
+    }
+
+    private fun shortDateTimeFormatter(): DateTimeFormatter {
+        refreshLocaleFormatters()
+        return cachedShortDateTimeFormatter ?: DateTimeFormatter.ofPattern("MMM d, h:mm a", Locale.getDefault())
     }
 
     fun distanceValue(miles: Double, unit: MeasurementUnit): Double {
@@ -261,5 +281,27 @@ object FormatUtils {
         return Instant.ofEpochMilli(millis)
             .atZone(ZoneId.systemDefault())
             .format(timestampFormatter())
+    }
+
+    fun formatTimeOnly(millis: Long): String {
+        return Instant.ofEpochMilli(millis)
+            .atZone(ZoneId.systemDefault())
+            .format(timeOnlyFormatter())
+    }
+
+    fun formatDateTimeRange(startMillis: Long, endMillis: Long): String {
+        val zone = ZoneId.systemDefault()
+        val startZoned = Instant.ofEpochMilli(startMillis).atZone(zone)
+        if (endMillis <= startMillis) {
+            return startZoned.format(timestampFormatter())
+        }
+        val endZoned = Instant.ofEpochMilli(endMillis).atZone(zone)
+        val startText = startZoned.format(timestampFormatter())
+        val endText = if (startZoned.toLocalDate() == endZoned.toLocalDate()) {
+            endZoned.format(timeOnlyFormatter())
+        } else {
+            endZoned.format(shortDateTimeFormatter())
+        }
+        return "$startText – $endText"
     }
 }

@@ -112,14 +112,20 @@ class CarRecentRidesScreen(
         } else {
             rides.take(remainingSlots).forEach { ride ->
                 val rideTitle = ride.title.trim().ifBlank { "MTB Ride" }
+                val cleanTrail = ride.trailName?.trim()?.takeIf { it.isNotEmpty() }
                 val safeDist = ride.distanceMiles.takeIf { it.isFinite() && it >= 0.0 } ?: 0.0
                 val safeClimb = ride.elevationGainFeet.takeIf { it.isFinite() && it >= 0.0 } ?: 0.0
-                val summary = listOf(
+                val baseSummary = listOf(
                     FormatUtils.formatDistance(safeDist, unit, decimals = 2),
                     FormatUtils.formatDuration(ride.durationSeconds),
                     FormatUtils.formatElevation(safeClimb, unit, prefix = "+")
                 ).joinToString(" • ")
-                val dateLine = FormatUtils.formatTimestamp(ride.startTimeMillis)
+                val summary = if (cleanTrail != null && !cleanTrail.equals(rideTitle, ignoreCase = true)) {
+                    "Trail: $cleanTrail • $baseSummary"
+                } else {
+                    baseSummary
+                }
+                val dateLine = FormatUtils.formatDateTimeRange(ride.startTimeMillis, ride.endTimeMillis)
                 listBuilder.addItem(
                     Row.Builder()
                         .setTitle(rideTitle)
@@ -156,14 +162,20 @@ class CarRideDetailScreen(
         val safeMax = ride.maxSpeedMph.takeIf { it.isFinite() && it >= 0.0 } ?: 0.0
         val safeClimb = ride.elevationGainFeet.takeIf { it.isFinite() && it >= 0.0 } ?: 0.0
 
-        val distanceAndTime = "${FormatUtils.formatDistance(safeDist, measurementUnit, decimals = 2)} • ${FormatUtils.formatDuration(ride.durationSeconds)}"
+        val cleanTrail = ride.trailName?.trim()?.takeIf { it.isNotEmpty() }
+        val baseDistanceAndTime = "${FormatUtils.formatDistance(safeDist, measurementUnit, decimals = 2)} • ${FormatUtils.formatDuration(ride.durationSeconds)}"
+        val distanceAndTime = if (cleanTrail != null && !cleanTrail.equals(rideTitle, ignoreCase = true)) {
+            "Trail: $cleanTrail • $baseDistanceAndTime"
+        } else {
+            baseDistanceAndTime
+        }
         val speedAndClimb = "Avg ${FormatUtils.formatSpeed(safeAvg, measurementUnit)} • Max ${FormatUtils.formatSpeed(safeMax, measurementUnit)} • ${FormatUtils.formatElevation(safeClimb, measurementUnit, prefix = "+")}"
-        val recordedAt = FormatUtils.formatTimestamp(ride.startTimeMillis)
+        val recordedAt = FormatUtils.formatDateTimeRange(ride.startTimeMillis, ride.endTimeMillis)
 
         val paneBuilder = Pane.Builder()
             .addRow(
                 Row.Builder()
-                    .setTitle("Distance & Duration")
+                    .setTitle(if (cleanTrail != null) "Trail & Distance" else "Distance & Duration")
                     .addText(distanceAndTime)
                     .build()
             )
@@ -175,7 +187,7 @@ class CarRideDetailScreen(
             )
             .addRow(
                 Row.Builder()
-                    .setTitle("Recorded")
+                    .setTitle("Ride Time")
                     .addText(recordedAt)
                     .build()
             )

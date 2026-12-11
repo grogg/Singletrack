@@ -6,6 +6,7 @@ import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
+import android.net.Uri
 import android.os.Build
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
@@ -22,6 +23,8 @@ import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -50,6 +53,7 @@ import com.example.domain.model.MeasurementUnit
 import com.example.domain.model.RecordedRide
 import com.example.domain.model.Trail
 import com.example.domain.model.TrailDifficulty
+import com.example.ui.components.FormatUtils
 import com.example.ui.components.GpxNavigatorTopoMap
 import com.example.ui.components.MapCompassButton
 import com.example.ui.components.RecordedRideTopoMap
@@ -57,6 +61,7 @@ import com.example.ui.components.TrailNavigationHelper
 import com.example.ui.components.TrailRadarMap
 import com.example.ui.components.UnitSettingsDialog
 import com.example.ui.screens.LiveRideCockpitScreen
+import com.example.ui.screens.RideDetailScreen
 import com.example.ui.screens.RideScreen
 import com.example.ui.theme.SelectedTrailOrange
 import com.example.ui.theme.SelectedTrailOrangeGlow
@@ -720,5 +725,153 @@ class SingletrackAppRobolectricTest {
         composeRule.onNodeWithText("Amasa Back").assertIsDisplayed()
         composeRule.onNodeWithTag("radar_open_trail_button").performClick()
         assertEquals("way/101", openedTrailKey)
+    }
+
+    @Test
+    fun `manifest resolves MainActivity as GPX file viewer for content file and send intents`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val pm = context.packageManager
+
+        fun resolvesMainActivity(intent: Intent): Boolean {
+            @Suppress("DEPRECATION")
+            val matches = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.queryIntentActivities(
+                    intent,
+                    PackageManager.ResolveInfoFlags.of(PackageManager.MATCH_DEFAULT_ONLY.toLong())
+                )
+            } else {
+                pm.queryIntentActivities(intent, PackageManager.MATCH_DEFAULT_ONLY)
+            }
+            return matches.any { it.activityInfo?.name == MainActivity::class.java.name }
+        }
+
+        val contentGpxTyped = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(
+                Uri.parse("content://com.google.android.apps.docs.storage/document/12345"),
+                "application/gpx+xml"
+            )
+            addCategory(Intent.CATEGORY_DEFAULT)
+        }
+        assertTrue("Expected opaque content URI with application/gpx+xml to resolve", resolvesMainActivity(contentGpxTyped))
+
+        val contentPathOctet = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(
+                Uri.parse("content://com.android.externalstorage.documents/document/primary%3ADownload%2Fmy.ride.2026.gpx"),
+                "application/octet-stream"
+            )
+            addCategory(Intent.CATEGORY_DEFAULT)
+        }
+        assertTrue("Expected content .gpx URI with octet-stream to resolve", resolvesMainActivity(contentPathOctet))
+
+        val contentNoMime = Intent(Intent.ACTION_VIEW).apply {
+            data = Uri.parse("content://com.android.providers.downloads.documents/document/trail.gpx")
+            addCategory(Intent.CATEGORY_DEFAULT)
+        }
+        assertTrue("Expected content .gpx URI with null MIME type to resolve", resolvesMainActivity(contentNoMime))
+
+        val fileUriTyped = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(
+                Uri.parse("file:///storage/emulated/0/Download/trail.gpx"),
+                "application/gpx+xml"
+            )
+            addCategory(Intent.CATEGORY_DEFAULT)
+        }
+        assertTrue("Expected file:// .gpx URI with GPX MIME type to resolve", resolvesMainActivity(fileUriTyped))
+
+        val fileUriNoMime = Intent(Intent.ACTION_VIEW).apply {
+            data = Uri.parse("file:///storage/emulated/0/Download/my.trail.gpx")
+            addCategory(Intent.CATEGORY_DEFAULT)
+        }
+        assertTrue("Expected file:// .gpx URI with null MIME type to resolve", resolvesMainActivity(fileUriNoMime))
+
+        val sendGpxIntent = Intent(Intent.ACTION_SEND).apply {
+            type = "application/gpx+xml"
+            putExtra(Intent.EXTRA_STREAM, Uri.parse("content://example.provider/trail.gpx"))
+            addCategory(Intent.CATEGORY_DEFAULT)
+        }
+        assertTrue("Expected ACTION_SEND GPX intent to resolve", resolvesMainActivity(sendGpxIntent))
+
+        val unrelatedPdf = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(
+                Uri.parse("content://com.android.externalstorage.documents/document/guide.pdf"),
+                "application/pdf"
+            )
+            addCategory(Intent.CATEGORY_DEFAULT)
+        }
+        assertFalse("Expected unrelated PDF intent NOT to resolve", resolvesMainActivity(unrelatedPdf))
+    }
+
+    @Test
+    fun `extractIncomingGpxUri validates scheme action and ignores history relaunches`() {
+        val viewUri = Uri.parse("content://com.example.files/track.gpx")
+        val viewIntent = Intent(Intent.ACTION_VIEW, viewUri)
+        assertEquals(viewUri, GpxTrackParser.extractIncomingGpxUri(viewIntent))
+
+        val historyIntent = Intent(Intent.ACTION_VIEW, viewUri).apply {
+            addFlags(Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY)
+        }
+        assertNull(GpxTrackParser.extractIncomingGpxUri(historyIntent))
+
+        val sendUri = Uri.parse("file:///storage/emulated/0/Download/loop.gpx")
+        val sendIntent = Intent(Intent.ACTION_SEND).apply {
+            type = "application/gpx+xml"
+            putExtra(Intent.EXTRA_STREAM, sendUri)
+        }
+        assertEquals(sendUri, GpxTrackParser.extractIncomingGpxUri(sendIntent))
+
+        val webIntent = Intent(Intent.ACTION_VIEW, Uri.parse("https://example.com/trail.gpx"))
+        assertNull(GpxTrackParser.extractIncomingGpxUri(webIntent))
+    }
+
+    @Test
+    fun `ride detail screen renders trail name and start and end ride times`() {
+        val ride = RecordedRide(
+            id = "ride-time-trail-1",
+            title = "Evening Shred",
+            trailName = "Slickrock Practice",
+            startTimeMillis = 1700000000000L,
+            endTimeMillis = 1700003600000L,
+            durationSeconds = 3600L,
+            distanceMiles = 8.5,
+            avgSpeedMph = 8.5,
+            maxSpeedMph = 19.2,
+            elevationGainFeet = 640.0,
+            routePoints = listOf(GeoPoint(38.5733, -109.5498), GeoPoint(38.5790, -109.5420))
+        )
+
+        composeRule.setContent {
+            SingletrackTheme {
+                RideDetailScreen(
+                    ride = ride,
+                    measurementUnit = MeasurementUnit.IMPERIAL,
+                    isSyncing = false,
+                    canSyncHealthConnect = false,
+                    showBackNavigation = false,
+                    onBack = {},
+                    onOpenSettings = {},
+                    onExpandFullScreenMap = {},
+                    onShareGpx = {},
+                    onSaveGpxFile = {},
+                    onSyncHealthConnect = {},
+                    onDeleteRide = {}
+                )
+            }
+        }
+
+        composeRule.onNodeWithText("Evening Shred").assertIsDisplayed()
+        composeRule.onAllNodesWithText("Slickrock Practice", substring = true)
+            .onFirst()
+            .assertIsDisplayed()
+        composeRule.onNodeWithText(
+            FormatUtils.formatDateTimeRange(ride.startTimeMillis, ride.endTimeMillis)
+        ).assertIsDisplayed()
+        composeRule.onNodeWithText("Start Time").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText(FormatUtils.formatTimeOnly(ride.startTimeMillis))
+            .performScrollTo()
+            .assertIsDisplayed()
+        composeRule.onNodeWithText("End Time").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText(FormatUtils.formatTimeOnly(ride.endTimeMillis))
+            .performScrollTo()
+            .assertIsDisplayed()
     }
 }

@@ -8,21 +8,45 @@ import android.content.Context
 import android.content.Intent
 import android.location.Location
 import android.location.LocationManager
+import android.net.Uri
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.ViewModelStore
 import androidx.test.core.app.ApplicationProvider
+import com.example.data.audio.VoiceCueAlertEngine
+import com.example.data.audio.VoiceCueSpeaker
+import com.example.data.bluetooth.BleCyclingSensorManager
 import com.example.data.export.GpxTrackParser
+import com.example.data.health.HealthConnectSyncManager
 import com.example.data.local.AppPreferences
+import com.example.data.local.CachedTrailEntity
+import com.example.data.local.GeometrySerializer
 import com.example.data.local.GpxTrackStorage
+import com.example.data.local.OfflineRegionEntity
 import com.example.data.local.SingletrackDatabase
 import com.example.data.location.DeviceLocationResult
 import com.example.data.location.LocationProvider
 import com.example.data.location.RideNotificationSnapshot
 import com.example.data.location.RideRecordingService
+import com.example.data.location.RideTracker
+import com.example.data.repository.RideRepository
+import com.example.domain.model.GeoPoint
 import com.example.domain.model.MeasurementUnit
 import com.example.domain.model.RecordedRide
 import com.example.domain.model.RideRecordingStatus
+import com.example.domain.model.TrailDifficulty
+import com.example.ui.viewmodel.AppDestination
+import com.example.ui.viewmodel.MainUiState
+import com.example.ui.viewmodel.RideRecordingController
 import com.example.ui.viewmodel.TrailViewModel
+import java.io.File
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -484,5 +508,181 @@ class TrailViewModelRobolectricTest {
         assertEquals(38.5733, success.lat, 0.0001)
         assertEquals(-109.5498, success.lon, 0.0001)
         assertTrue("Expected cached platform fix to return quickly (took ${elapsedMs}ms)", elapsedMs < 2_000L)
+    }
+
+    @Test
+    fun `openExternalGpxFile parses file uri switches to Ride tab and opens full screen GPX viewer`() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val tempFile = File(app.cacheDir, "external_test_route.gpx").apply {
+            writeText(
+                """
+                <?xml version="1.0" encoding="UTF-8"?>
+                <gpx version="1.1">
+                  <trk>
+                    <name>Mag 7 Epic</name>
+                    <trkseg>
+                      <trkpt lat="38.5800" lon="-109.6200"><ele>1420.0</ele></trkpt>
+                      <trkpt lat="38.5850" lon="-109.6150"><ele>1460.0</ele></trkpt>
+                    </trkseg>
+                  </trk>
+                </gpx>
+                """.trimIndent()
+            )
+        }
+
+        val store = ViewModelStore()
+        val viewModel = ViewModelProvider(
+            store,
+            ViewModelProvider.AndroidViewModelFactory(app)
+        )[TrailViewModel::class.java]
+
+        try {
+            viewModel.openExternalGpxFile(Uri.fromFile(tempFile))
+
+            val deadline = System.currentTimeMillis() + 8_000L
+            while (viewModel.uiState.value.gpxNavigation.track?.name != "Mag 7 Epic" &&
+                System.currentTimeMillis() < deadline
+            ) {
+                ShadowLooper.idleMainLooper()
+                Thread.sleep(25L)
+            }
+            ShadowLooper.idleMainLooper()
+
+            val state = viewModel.uiState.value
+            assertEquals(AppDestination.RIDE, state.currentDestination)
+            assertEquals("Mag 7 Epic", state.gpxNavigation.track?.name)
+            assertTrue("Expected external GPX file open to launch full-screen GPX viewer", state.gpxNavigation.isFullScreenMap)
+        } finally {
+            viewModel.clearGpxTrack()
+            store.clear()
+            tempFile.delete()
+            GpxTrackStorage(app).clearActiveTrack()
+            Thread { SingletrackDatabase.getInstance(app).clearAllTables() }.apply {
+                start()
+                join()
+            }
+        }
+    }
+
+    @Test
+    fun `free ride recording without preselected trail resolves trail name from nearby offline trail on finish`() = runBlocking {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        shadowOf(app).grantPermissions(Manifest.permission.ACCESS_FINE_LOCATION)
+
+        val dao = SingletrackDatabase.getInstance(app).offlineTrailDao()
+        val region = OfflineRegionEntity(
+            id = "region_moab_match",
+            name = "Moab Match",
+            centerLat = 38.5733,
+            centerLon = -109.5498,
+            radiusMiles = 20.0,
+            trailCount = 1,
+            downloadedAtMillis = 1_700_000_000_000L,
+            approxSizeBytes = 2048L,
+            hasFullGeometry = true
+        )
+        val cachedTrail = CachedTrailEntity(
+            regionId = region.id,
+            osmKey = "way/7777",
+            osmType = "way",
+            osmId = 7777L,
+            name = "Pipe Dream",
+            difficultyName = TrailDifficulty.INTERMEDIATE.name,
+            rawDifficultyTag = "mtb:scale=1",
+            surface = "Dirt",
+            centerLat = 38.5733,
+            centerLon = -109.5498,
+            lengthMiles = 2.0,
+            operatorName = null,
+            networkName = null,
+            description = null,
+            oneway = null,
+            uphillScale = null,
+            isDesignatedMtb = true,
+            geometryEncoded = GeometrySerializer.encodeSegments(
+                listOf(
+                    listOf(
+                        GeoPoint(38.5730, -109.5500),
+                        GeoPoint(38.5760, -109.5500)
+                    )
+                )
+            )
+        )
+        dao.replaceRegionWithTrails(region, listOf(cachedTrail))
+
+        val rideRepo = RideRepository(dao)
+        val uiState = MutableStateFlow(MainUiState(hasLocationPermission = true))
+        val gpsFlow = MutableSharedFlow<Location>(extraBufferCapacity = 8)
+        val fakeTracker = object : RideTracker(app) {
+            override fun trackLocationUpdates(): Flow<Location> = gpsFlow
+        }
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+        val controller = RideRecordingController(
+            application = app,
+            scope = scope,
+            uiState = uiState,
+            rideRepository = rideRepo,
+            locationProvider = LocationProvider(app),
+            rideTracker = fakeTracker,
+            bleSensorManager = BleCyclingSensorManager(app),
+            healthConnectSyncManager = HealthConnectSyncManager(app),
+            voiceCueAlertEngine = VoiceCueAlertEngine(),
+            voiceCueSpeaker = object : VoiceCueSpeaker {
+                override fun speak(message: String, interrupt: Boolean) = Unit
+                override fun stop() = Unit
+                override fun release() = Unit
+            },
+            onConnectPairedSensors = {},
+            onSyncGpxGpsLoop = {},
+            onGpxTransitionDuringRide = { _, _ -> }
+        )
+
+        try {
+            controller.startRide(trailName = null)
+            ShadowLooper.idleMainLooper()
+
+            val pt1 = Location(LocationManager.GPS_PROVIDER).apply {
+                latitude = 38.5735
+                longitude = -109.5500
+                accuracy = 8f
+                speed = 4.5f
+                time = System.currentTimeMillis()
+            }
+            val pt2 = Location(LocationManager.GPS_PROVIDER).apply {
+                latitude = 38.5750
+                longitude = -109.5500
+                accuracy = 8f
+                speed = 5.0f
+                time = System.currentTimeMillis() + 5_000L
+            }
+            assertTrue(gpsFlow.tryEmit(pt1))
+            assertTrue(gpsFlow.tryEmit(pt2))
+            ShadowLooper.idleMainLooper()
+
+            controller.finishAndSaveRide()
+            ShadowLooper.idleMainLooper()
+
+            var saved: RecordedRide? = null
+            val deadline = System.currentTimeMillis() + 8_000L
+            while (System.currentTimeMillis() < deadline) {
+                ShadowLooper.idleMainLooper()
+                saved = rideRepo.observeRecordedRides().first().firstOrNull()
+                if (saved != null) break
+                Thread.sleep(25L)
+            }
+            assertNotNull("Expected finished ride to be saved to Room", saved)
+            assertEquals("Pipe Dream", saved!!.trailName)
+            assertEquals("Pipe Dream Ride", saved.title)
+            assertTrue(saved.endTimeMillis >= saved.startTimeMillis)
+        } finally {
+            controller.discardRide()
+            controller.clear()
+            scope.cancel()
+            RideRecordingService.stopNotification(app)
+            Thread { SingletrackDatabase.getInstance(app).clearAllTables() }.apply {
+                start()
+                join()
+            }
+        }
     }
 }

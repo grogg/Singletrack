@@ -1,7 +1,9 @@
 package com.example.data.export
 
 import android.content.Context
+import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import android.provider.OpenableColumns
 import com.example.data.repository.GeoUtils
 import com.example.domain.model.GpxTrack
@@ -323,6 +325,32 @@ object GpxTrackParser {
                 "metadata" -> inMetadata = false
             }
         }
+    }
+
+    fun extractIncomingGpxUri(intent: Intent?): Uri? {
+        if (intent == null) return null
+        if ((intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0) return null
+
+        val candidate = when (intent.action) {
+            Intent.ACTION_VIEW -> {
+                intent.data ?: intent.clipData?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.uri
+            }
+            Intent.ACTION_SEND -> {
+                val streamUri = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+                } else {
+                    @Suppress("DEPRECATION")
+                    intent.getParcelableExtra(Intent.EXTRA_STREAM)
+                }
+                streamUri
+                    ?: intent.clipData?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.uri
+                    ?: intent.data
+            }
+            else -> null
+        } ?: return null
+
+        val scheme = candidate.scheme?.lowercase() ?: return null
+        return candidate.takeIf { scheme == "content" || scheme == "file" }
     }
 
     private fun resolveDisplayName(context: Context, uri: Uri): String? {

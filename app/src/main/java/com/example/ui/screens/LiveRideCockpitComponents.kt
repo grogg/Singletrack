@@ -212,6 +212,15 @@ internal fun CockpitHeroBanner(
                 color = Color.White,
                 modifier = Modifier.testTag("cockpit_elapsed_time")
             )
+            if (activeRide.status != RideRecordingStatus.IDLE && activeRide.startTimeMillis > 0L) {
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = "Started ${FormatUtils.formatTimeOnly(activeRide.startTimeMillis)}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Color.White.copy(alpha = 0.78f),
+                    modifier = Modifier.testTag("cockpit_start_time")
+                )
+            }
             Spacer(modifier = Modifier.height(8.dp))
         }
     }
