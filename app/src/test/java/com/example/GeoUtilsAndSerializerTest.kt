@@ -12,6 +12,7 @@ import com.example.data.repository.GeoUtils
 import com.example.data.repository.GpxNavigationEngine
 import com.example.data.repository.MapCameraState
 import com.example.data.repository.SampledRoutePoint
+import com.example.data.repository.TrailLogAggregator
 import com.example.data.repository.TrailRepository
 import com.example.data.repository.WebMercatorUtils
 import com.example.data.remote.OverpassCenter
@@ -30,6 +31,7 @@ import com.example.domain.model.RideSample
 import com.example.domain.model.Trail
 import com.example.domain.model.TrailDifficulty
 import com.example.domain.model.TrailElevationProfile
+import com.example.domain.model.TrailLogSortOrder
 import com.example.domain.model.TrailSortOrder
 import com.example.ui.components.FormatUtils
 import com.example.ui.viewmodel.RideTrailMatcher
@@ -1287,5 +1289,60 @@ class GeoUtilsAndSerializerTest {
             candidateTrails = listOf(farTrail, trailSecond, trailFirst)
         )
         assertEquals("Hymasa, Captain Ahab", matched)
+    }
+
+    @Test
+    fun trailLogAggregator_computesBestTimesGroupsCaseInsensitivelyAndSortsAttempts() {
+        fun sampleRide(
+            id: String,
+            trailName: String?,
+            startMillis: Long,
+            durationSeconds: Long,
+            distanceMiles: Double = 4.2
+        ) = RecordedRide(
+            id = id,
+            title = trailName?.let { "$it Ride" } ?: "Mountain Bike Ride",
+            trailName = trailName,
+            startTimeMillis = startMillis,
+            endTimeMillis = startMillis + durationSeconds * 1000L,
+            durationSeconds = durationSeconds,
+            distanceMiles = distanceMiles,
+            avgSpeedMph = 10.0,
+            maxSpeedMph = 18.0,
+            elevationGainFeet = 350.0,
+            routePoints = listOf(GeoPoint(38.57, -109.55), GeoPoint(38.58, -109.54))
+        )
+
+        val rides = listOf(
+            sampleRide("r1", "Amasa Back", startMillis = 1_700_000_000_000L, durationSeconds = 1_850L),
+            sampleRide("r2", " amasa  back ", startMillis = 1_700_100_000_000L, durationSeconds = 1_420L),
+            sampleRide("r3", "Amasa Back", startMillis = 1_700_200_000_000L, durationSeconds = 1_610L),
+            sampleRide("r4", "Porcupine Rim", startMillis = 1_700_300_000_000L, durationSeconds = 2_400L),
+            sampleRide("r5", null, startMillis = 1_700_400_000_000L, durationSeconds = 900L),
+            sampleRide("r6", "   ", startMillis = 1_700_500_000_000L, durationSeconds = 800L)
+        )
+
+        val logs = TrailLogAggregator.buildLogs(rides)
+        assertEquals(2, logs.size)
+
+        // Default sorted newest first -> Porcupine Rim then Amasa Back
+        assertEquals("Porcupine Rim", logs[0].trailName)
+        assertEquals(2_400L, logs[0].bestTimeSeconds)
+        assertEquals(1, logs[0].totalRides)
+
+        val amasa = logs[1]
+        assertEquals("Amasa Back", amasa.trailName)
+        assertEquals(1_420L, amasa.bestTimeSeconds)
+        assertEquals("r2", amasa.bestRideId)
+        assertEquals(3, amasa.totalRides)
+        // Entries sorted newest first with PR highlighted on r2
+        assertEquals(listOf("r3", "r2", "r1"), amasa.entries.map { it.ride.id })
+        assertEquals(listOf(false, true, false), amasa.entries.map { it.isBestTime })
+
+        val fastestFirst = TrailLogAggregator.filterAndSort(logs, "", TrailLogSortOrder.FASTEST)
+        assertEquals(listOf("Amasa Back", "Porcupine Rim"), fastestFirst.map { it.trailName })
+
+        val filtered = TrailLogAggregator.filterAndSort(logs, "porc", TrailLogSortOrder.NAME)
+        assertEquals(listOf("Porcupine Rim"), filtered.map { it.trailName })
     }
 }

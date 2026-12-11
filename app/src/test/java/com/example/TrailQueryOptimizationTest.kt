@@ -347,6 +347,7 @@ class TrailQueryOptimizationTest {
         override fun observeRides(): Flow<List<RideEntity>> = flowOf(emptyList())
         override suspend fun insertRide(ride: RideEntity) = Unit
         override suspend fun markRideSynced(rideId: String, sessionId: String?) = Unit
+        override suspend fun setRideArchived(rideId: String, archived: Boolean) = Unit
         override suspend fun deleteRideById(rideId: String) = Unit
     }
 }

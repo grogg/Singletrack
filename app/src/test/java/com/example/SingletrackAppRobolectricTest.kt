@@ -30,6 +30,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeUp
 import androidx.compose.ui.unit.dp
@@ -42,6 +43,7 @@ import com.example.data.local.AppPreferences
 import com.example.data.local.GpxTrackStorage
 import com.example.data.remote.SingletrackImageLoader
 import com.example.data.repository.GpxNavigationEngine
+import com.example.data.repository.TrailLogAggregator
 import com.example.domain.model.ActiveRideMetrics
 import com.example.ui.screens.KeepScreenAwakeEffect
 import com.example.domain.model.BleSensorUiState
@@ -60,12 +62,15 @@ import com.example.ui.components.RecordedRideTopoMap
 import com.example.ui.components.TrailNavigationHelper
 import com.example.ui.components.TrailRadarMap
 import com.example.ui.components.UnitSettingsDialog
+import com.example.ui.screens.ArchivedRidesScreen
 import com.example.ui.screens.LiveRideCockpitScreen
+import com.example.ui.screens.LogsScreen
 import com.example.ui.screens.RideDetailScreen
 import com.example.ui.screens.RideScreen
 import com.example.ui.theme.SelectedTrailOrange
 import com.example.ui.theme.SelectedTrailOrangeGlow
 import com.example.ui.theme.SingletrackTheme
+import com.example.ui.viewmodel.AppDestination
 import kotlin.math.abs
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -873,5 +878,344 @@ class SingletrackAppRobolectricTest {
         composeRule.onNodeWithText(FormatUtils.formatTimeOnly(ride.endTimeMillis))
             .performScrollTo()
             .assertIsDisplayed()
+    }
+
+    @Test
+    fun `bottom navigation destinations include Logs to the right of Ride`() {
+        assertEquals(
+            listOf(
+                AppDestination.EXPLORE to "Explore",
+                AppDestination.OFFLINE to "Offline",
+                AppDestination.RIDE to "Ride",
+                AppDestination.LOGS to "Logs"
+            ),
+            AppDestination.entries.map { it to it.label }
+        )
+    }
+
+    @Test
+    fun `logs screen shows completed trails with best time and expands previous rides on tap`() {
+        val rideSlow = RecordedRide(
+            id = "log-ride-slow",
+            title = "Slickrock Ride",
+            trailName = "Slickrock Loop",
+            startTimeMillis = 1_700_000_000_000L,
+            endTimeMillis = 1_700_002_100_000L,
+            durationSeconds = 2_100L, // 00:35:00
+            distanceMiles = 10.2,
+            avgSpeedMph = 11.1,
+            maxSpeedMph = 19.5,
+            elevationGainFeet = 820.0,
+            routePoints = listOf(GeoPoint(38.57, -109.55), GeoPoint(38.58, -109.54))
+        )
+        val rideBest = RecordedRide(
+            id = "log-ride-best",
+            title = "Slickrock Fast Lap",
+            trailName = "Slickrock Loop",
+            startTimeMillis = 1_700_100_000_000L,
+            endTimeMillis = 1_700_101_530_000L,
+            durationSeconds = 1_530L, // 00:25:30
+            distanceMiles = 10.2,
+            avgSpeedMph = 14.2,
+            maxSpeedMph = 23.0,
+            elevationGainFeet = 820.0,
+            routePoints = listOf(GeoPoint(38.57, -109.55), GeoPoint(38.58, -109.54))
+        )
+        val logs = TrailLogAggregator.buildLogs(listOf(rideSlow, rideBest))
+        var openedRideId: String? = null
+
+        composeRule.setContent {
+            SingletrackTheme {
+                LogsScreen(
+                    trailLogs = logs,
+                    savedRideCount = 2,
+                    measurementUnit = MeasurementUnit.IMPERIAL,
+                    onOpenSettings = {},
+                    onOpenRideDetail = { openedRideId = it.id }
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("logs_screen_title")
+            .assertIsDisplayed()
+            .assertTextEquals("Trail Logs")
+        composeRule.onNodeWithTag("logs_screen_list")
+            .performScrollToNode(hasTestTag("trail_log_header_slickrock loop"))
+        composeRule.onNodeWithTag("trail_log_card_slickrock loop").assertIsDisplayed()
+        composeRule.onNodeWithTag("trail_log_best_time_slickrock loop", useUnmergedTree = true)
+            .assertIsDisplayed()
+        composeRule.onNodeWithText("00:25:30").assertIsDisplayed()
+
+        // Expanded ride rows are hidden until the trail card is tapped
+        composeRule.onNodeWithTag("trail_log_attempt_log-ride-slow").assertDoesNotExist()
+        composeRule.onNodeWithTag("trail_log_header_slickrock loop").performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("logs_screen_list")
+            .performScrollToNode(hasTestTag("trail_log_attempt_log-ride-best"))
+        composeRule.onNodeWithTag("trail_log_attempt_log-ride-best").assertIsDisplayed()
+        composeRule.onNodeWithTag("logs_screen_list")
+            .performScrollToNode(hasTestTag("trail_log_attempt_log-ride-slow"))
+        composeRule.onNodeWithTag("trail_log_attempt_log-ride-slow").assertIsDisplayed()
+        composeRule.onNodeWithText("00:35:00").assertIsDisplayed()
+        composeRule.onNodeWithText(
+            FormatUtils.formatDateTimeRange(rideSlow.startTimeMillis, rideSlow.endTimeMillis)
+        ).assertIsDisplayed()
+
+        // Tapping an attempt opens its ride detail
+        composeRule.onNodeWithTag("trail_log_attempt_log-ride-slow").performClick()
+        assertEquals("log-ride-slow", openedRideId)
+
+        // Tapping the trail header again collapses it
+        composeRule.onNodeWithTag("logs_screen_list")
+            .performScrollToNode(hasTestTag("trail_log_header_slickrock loop"))
+        composeRule.onNodeWithTag("trail_log_header_slickrock loop").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("trail_log_attempt_log-ride-slow").assertDoesNotExist()
+    }
+
+    @Test
+    fun `ride screen triggers archive action from card and opens archived rides button`() {
+        val activeRide = RecordedRide(
+            id = "active-ride-1",
+            title = "Porcupine Rim",
+            trailName = "Porcupine Rim",
+            startTimeMillis = 1_700_200_000_000L,
+            endTimeMillis = 1_700_201_800_000L,
+            durationSeconds = 1_800L,
+            distanceMiles = 11.4,
+            avgSpeedMph = 14.5,
+            maxSpeedMph = 24.0,
+            elevationGainFeet = 420.0,
+            routePoints = listOf(GeoPoint(38.57, -109.55), GeoPoint(38.58, -109.54))
+        )
+        var archivedTarget: RecordedRide? = null
+        var openArchivedClicked = false
+
+        composeRule.setContent {
+            SingletrackTheme {
+                RideScreen(
+                    activeRide = ActiveRideMetrics(),
+                    recordedRides = listOf(activeRide),
+                    measurementUnit = MeasurementUnit.IMPERIAL,
+                    bleSensorState = BleSensorUiState(),
+                    healthConnectStatus = HealthConnectStatus(
+                        availability = HealthConnectAvailability.UNAVAILABLE,
+                        permissionsGranted = false
+                    ),
+                    syncingRideId = null,
+                    hasLocationPermission = true,
+                    onOpenSettings = {},
+                    onOpenRecordingScreen = {},
+                    onRequestLocationPermission = {},
+                    onConnectHealthConnect = {},
+                    onStartRide = {},
+                    onPauseRide = {},
+                    onResumeRide = {},
+                    onFinishRide = {},
+                    onDiscardRide = {},
+                    onOpenRideDetail = {},
+                    onShareRideGpx = {},
+                    onSyncRide = {},
+                    onDeleteRide = {},
+                    archivedRideCount = 1,
+                    onArchiveRide = { archivedTarget = it },
+                    onOpenArchivedRides = { openArchivedClicked = true }
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("ride_screen_list")
+            .performScrollToNode(hasTestTag("open_archived_rides_button"))
+        composeRule.onNodeWithTag("open_archived_rides_button").assertIsDisplayed()
+        composeRule.onNodeWithText("Archived Rides (1)").assertIsDisplayed()
+        composeRule.onNodeWithTag("open_archived_rides_button").performClick()
+        assertTrue(openArchivedClicked)
+
+        composeRule.onNodeWithTag("ride_screen_list")
+            .performScrollToNode(hasTestTag("archive_ride_card_active-ride-1"))
+        composeRule.onNodeWithTag("archive_ride_card_active-ride-1").performClick()
+        assertEquals("active-ride-1", archivedTarget?.id)
+    }
+
+    @Test
+    fun `logs screen displays archived badge on archived trail attempts`() {
+        val activeRide = RecordedRide(
+            id = "active-ride-1",
+            title = "Porcupine Rim",
+            trailName = "Porcupine Rim",
+            startTimeMillis = 1_700_200_000_000L,
+            endTimeMillis = 1_700_201_800_000L,
+            durationSeconds = 1_800L,
+            distanceMiles = 11.4,
+            avgSpeedMph = 14.5,
+            maxSpeedMph = 24.0,
+            elevationGainFeet = 420.0,
+            routePoints = listOf(GeoPoint(38.57, -109.55), GeoPoint(38.58, -109.54))
+        )
+        val archivedRide = activeRide.copy(
+            id = "archived-ride-1",
+            title = "Porcupine Rim PR",
+            durationSeconds = 1_500L,
+            isArchived = true
+        )
+        val logs = TrailLogAggregator.buildLogs(listOf(activeRide, archivedRide))
+
+        composeRule.setContent {
+            SingletrackTheme {
+                LogsScreen(
+                    trailLogs = logs,
+                    savedRideCount = 2,
+                    measurementUnit = MeasurementUnit.IMPERIAL,
+                    onOpenSettings = {},
+                    onOpenRideDetail = {}
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("logs_screen_list")
+            .performScrollToNode(hasTestTag("trail_log_header_porcupine rim"))
+        composeRule.onNodeWithTag("trail_log_header_porcupine rim").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("logs_screen_list")
+            .performScrollToNode(hasTestTag("trail_log_attempt_archived-ride-1"))
+        composeRule.onNodeWithTag("trail_log_attempt_archived_archived-ride-1", useUnmergedTree = true)
+            .assertIsDisplayed()
+        composeRule.onNodeWithTag("trail_log_attempt_archived_active-ride-1", useUnmergedTree = true)
+            .assertDoesNotExist()
+    }
+
+    @Test
+    fun `ride detail screen shows archived pill and triggers restore callback`() {
+        val archivedRide = RecordedRide(
+            id = "archived-ride-1",
+            title = "Porcupine Rim PR",
+            trailName = "Porcupine Rim",
+            startTimeMillis = 1_700_200_000_000L,
+            endTimeMillis = 1_700_201_500_000L,
+            durationSeconds = 1_500L,
+            distanceMiles = 11.4,
+            avgSpeedMph = 16.5,
+            maxSpeedMph = 26.0,
+            elevationGainFeet = 420.0,
+            routePoints = listOf(GeoPoint(38.57, -109.55), GeoPoint(38.58, -109.54)),
+            isArchived = true
+        )
+        var restoredTarget: Pair<RecordedRide, Boolean>? = null
+
+        composeRule.setContent {
+            SingletrackTheme {
+                RideDetailScreen(
+                    ride = archivedRide,
+                    measurementUnit = MeasurementUnit.IMPERIAL,
+                    isSyncing = false,
+                    canSyncHealthConnect = false,
+                    showBackNavigation = false,
+                    onBack = {},
+                    onOpenSettings = {},
+                    onExpandFullScreenMap = {},
+                    onShareGpx = {},
+                    onSaveGpxFile = {},
+                    onSyncHealthConnect = {},
+                    onDeleteRide = {},
+                    onSetRideArchived = { ride, archived -> restoredTarget = ride to archived }
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("ride_detail_archived_pill").assertIsDisplayed()
+        composeRule.onNodeWithTag("archive_ride_detail_button")
+            .performScrollTo()
+            .assertIsDisplayed()
+            .performClick()
+        assertEquals("archived-ride-1" to false, restoredTarget?.let { it.first.id to it.second })
+    }
+
+    @Test
+    fun `archived rides screen displays archived rides filters by search and triggers restore and back`() {
+        val archivedOne = RecordedRide(
+            id = "arch-1",
+            title = "Slickrock Session",
+            trailName = "Slickrock Loop",
+            startTimeMillis = 1_700_100_000_000L,
+            endTimeMillis = 1_700_101_500_000L,
+            durationSeconds = 1_500L,
+            distanceMiles = 8.4,
+            avgSpeedMph = 13.0,
+            maxSpeedMph = 21.0,
+            elevationGainFeet = 600.0,
+            routePoints = listOf(GeoPoint(38.57, -109.55), GeoPoint(38.58, -109.54)),
+            isArchived = true
+        )
+        val archivedTwo = archivedOne.copy(
+            id = "arch-2",
+            title = "Captain Ahab Lap",
+            trailName = "Captain Ahab"
+        )
+        var restoredId: String? = null
+        var backClicked = false
+
+        composeRule.setContent {
+            SingletrackTheme {
+                ArchivedRidesScreen(
+                    archivedRides = listOf(archivedOne, archivedTwo),
+                    measurementUnit = MeasurementUnit.IMPERIAL,
+                    canSyncHealthConnect = false,
+                    syncingRideId = null,
+                    onBack = { backClicked = true },
+                    onOpenSettings = {},
+                    onOpenRideDetail = {},
+                    onShareRideGpx = {},
+                    onSyncRide = {},
+                    onConnectHealthConnect = {},
+                    onUnarchiveRide = { restoredId = it.id },
+                    onDeleteRide = {}
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("archived_rides_screen").assertIsDisplayed()
+        composeRule.onNodeWithTag("archived_rides_list")
+            .performScrollToNode(hasTestTag("ride_card_arch-1"))
+        composeRule.onNodeWithTag("ride_card_arch-1").assertIsDisplayed()
+
+        composeRule.onNodeWithTag("archived_rides_list")
+            .performScrollToNode(hasTestTag("archived_rides_search_input"))
+        composeRule.onNodeWithTag("archived_rides_search_input").performTextInput("Ahab")
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("ride_card_arch-1").assertDoesNotExist()
+        composeRule.onNodeWithTag("archived_rides_list")
+            .performScrollToNode(hasTestTag("unarchive_ride_card_arch-2"))
+        composeRule.onNodeWithTag("unarchive_ride_card_arch-2").performClick()
+        assertEquals("arch-2", restoredId)
+
+        composeRule.onNodeWithTag("archived_rides_back_button").performClick()
+        assertTrue(backClicked)
+    }
+
+    @Test
+    fun `archived rides screen shows empty state when no rides are archived`() {
+        composeRule.setContent {
+            SingletrackTheme {
+                ArchivedRidesScreen(
+                    archivedRides = emptyList(),
+                    measurementUnit = MeasurementUnit.IMPERIAL,
+                    canSyncHealthConnect = false,
+                    syncingRideId = null,
+                    onBack = {},
+                    onOpenSettings = {},
+                    onOpenRideDetail = {},
+                    onShareRideGpx = {},
+                    onSyncRide = {},
+                    onConnectHealthConnect = {},
+                    onUnarchiveRide = {},
+                    onDeleteRide = {}
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("archived_rides_empty_state").assertIsDisplayed()
+        composeRule.onNodeWithText("No Archived Rides").assertIsDisplayed()
     }
 }

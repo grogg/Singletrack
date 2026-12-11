@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Archive
 import androidx.compose.material.icons.filled.Bluetooth
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.DeleteOutline
@@ -21,6 +22,7 @@ import androidx.compose.material.icons.filled.FileDownload
 import androidx.compose.material.icons.filled.Route
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Sync
+import androidx.compose.material.icons.filled.Unarchive
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -94,6 +96,17 @@ internal fun RideDetailHeroHeader(ride: RecordedRide) {
                     contentColor = MaterialTheme.colorScheme.onTertiaryContainer
                 )
             }
+
+            if (ride.isArchived) {
+                RideMetadataPill(
+                    icon = Icons.Filled.Archive,
+                    text = "Archived",
+                    containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                    iconTint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.testTag("ride_detail_archived_pill")
+                )
+            }
         }
     }
 }
@@ -104,11 +117,13 @@ private fun RideMetadataPill(
     text: String,
     containerColor: Color,
     iconTint: Color,
-    contentColor: Color
+    contentColor: Color,
+    modifier: Modifier = Modifier
 ) {
     Surface(
         shape = RoundedCornerShape(50),
-        color = containerColor
+        color = containerColor,
+        modifier = modifier
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
@@ -137,103 +152,43 @@ internal fun RideDetailStatsGrid(
     ride: RecordedRide,
     measurementUnit: MeasurementUnit
 ) {
-    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            RideDetailStatCard(
-                label = "Start Time",
-                value = FormatUtils.formatTimeOnly(ride.startTimeMillis),
-                modifier = Modifier.weight(1f)
-            )
-            RideDetailStatCard(
-                label = "End Time",
-                value = FormatUtils.formatTimeOnly(ride.endTimeMillis),
-                modifier = Modifier.weight(1f)
-            )
-        }
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            RideDetailStatCard(
-                label = "Duration",
-                value = FormatUtils.formatDuration(ride.durationSeconds),
-                modifier = Modifier.weight(1f)
-            )
-            RideDetailStatCard(
-                label = "Distance",
-                value = FormatUtils.formatDistance(ride.distanceMiles, measurementUnit, decimals = 2),
-                modifier = Modifier.weight(1f)
-            )
-        }
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            RideDetailStatCard(
-                label = "Avg Speed",
-                value = FormatUtils.formatSpeed(ride.avgSpeedMph, measurementUnit),
-                modifier = Modifier.weight(1f)
-            )
-            RideDetailStatCard(
-                label = "Max Speed",
-                value = FormatUtils.formatSpeed(ride.maxSpeedMph, measurementUnit),
-                modifier = Modifier.weight(1f)
-            )
-        }
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            RideDetailStatCard(
-                label = "Elevation Gain",
-                value = FormatUtils.formatElevation(ride.elevationGainFeet, measurementUnit, prefix = "+"),
-                modifier = Modifier.weight(1f)
-            )
-            if (ride.avgHeartRateBpm != null && ride.avgCadenceRpm == null) {
-                val peakSuffix = ride.maxHeartRateBpm?.let { " (max $it)" } ?: ""
-                RideDetailStatCard(
-                    label = "Avg Heart Rate",
-                    value = "${ride.avgHeartRateBpm} bpm$peakSuffix",
-                    modifier = Modifier.weight(1f)
-                )
-            } else if (ride.avgCadenceRpm != null) {
-                val peakSuffix = ride.maxCadenceRpm?.let { " (max $it)" } ?: ""
-                RideDetailStatCard(
-                    label = "Avg Cadence",
-                    value = "${ride.avgCadenceRpm} rpm$peakSuffix",
-                    modifier = Modifier.weight(1f)
-                )
-            } else {
-                RideDetailStatCard(
-                    label = "GPS Trackpoints",
-                    value = "${maxOf(ride.samples.size, ride.routePoints.size)} pts",
-                    modifier = Modifier.weight(1f)
-                )
+    val statPairs = remember(ride, measurementUnit) {
+        buildList {
+            add("Start Time" to FormatUtils.formatTimeOnly(ride.startTimeMillis))
+            add("End Time" to FormatUtils.formatTimeOnly(ride.endTimeMillis))
+            add("Duration" to FormatUtils.formatDuration(ride.durationSeconds))
+            add("Distance" to FormatUtils.formatDistance(ride.distanceMiles, measurementUnit, decimals = 2))
+            add("Avg Speed" to FormatUtils.formatSpeed(ride.avgSpeedMph, measurementUnit))
+            add("Max Speed" to FormatUtils.formatSpeed(ride.maxSpeedMph, measurementUnit))
+            add("Elevation Gain" to FormatUtils.formatElevation(ride.elevationGainFeet, measurementUnit, prefix = "+"))
+            ride.avgCadenceRpm?.let { cad ->
+                val peak = ride.maxCadenceRpm?.let { " (max $it)" } ?: ""
+                add("Avg Cadence" to "$cad rpm$peak")
             }
-        }
+            ride.avgHeartRateBpm?.let { hr ->
+                val peak = ride.maxHeartRateBpm?.let { " (max $it)" } ?: ""
+                add("Avg Heart Rate" to "$hr bpm$peak")
+            }
+            add("GPS Trackpoints" to "${maxOf(ride.samples.size, ride.routePoints.size)} pts")
+        }.chunked(2)
+    }
 
-        if (ride.avgHeartRateBpm != null && ride.avgCadenceRpm != null) {
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        statPairs.forEach { rowStats ->
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                val hrPeakSuffix = ride.maxHeartRateBpm?.let { " (max $it)" } ?: ""
-                RideDetailStatCard(
-                    label = "Avg Heart Rate",
-                    value = "${ride.avgHeartRateBpm} bpm$hrPeakSuffix",
-                    modifier = Modifier.weight(1f)
-                )
-                RideDetailStatCard(
-                    label = "GPS Trackpoints",
-                    value = "${maxOf(ride.samples.size, ride.routePoints.size)} pts",
-                    modifier = Modifier.weight(1f)
-                )
+                rowStats.forEach { (label, value) ->
+                    RideDetailStatCard(
+                        label = label,
+                        value = value,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                if (rowStats.size == 1) {
+                    Spacer(modifier = Modifier.weight(1f))
+                }
             }
         }
     }
@@ -348,6 +303,7 @@ internal fun RideDetailExportSyncActions(
     onShareGpx: (RecordedRide) -> Unit,
     onSaveGpxFile: (RecordedRide) -> Unit,
     onSyncHealthConnect: (RecordedRide) -> Unit,
+    onSetRideArchived: (RecordedRide, Boolean) -> Unit,
     onDeleteRide: (String) -> Unit,
     onBack: () -> Unit
 ) {
@@ -450,6 +406,22 @@ internal fun RideDetailExportSyncActions(
                     if (canSyncHealthConnect) "Sync to Google Fit" else "Connect Health Connect & Sync"
                 )
             }
+        }
+
+        OutlinedButton(
+            onClick = { onSetRideArchived(ride, !ride.isArchived) },
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("archive_ride_detail_button")
+        ) {
+            Icon(
+                imageVector = if (ride.isArchived) Icons.Filled.Unarchive else Icons.Filled.Archive,
+                contentDescription = null
+            )
+            Spacer(modifier = Modifier.width(8.dp))
+            Text(
+                if (ride.isArchived) "Restore to Ride Tab" else "Archive Ride (Keep in Logs)"
+            )
         }
 
         OutlinedButton(

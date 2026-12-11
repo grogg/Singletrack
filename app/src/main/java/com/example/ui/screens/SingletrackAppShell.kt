@@ -28,13 +28,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.example.domain.model.RecordedRide
 import com.example.domain.model.RideRecordingStatus
-import com.example.domain.model.Trail
 import com.example.ui.viewmodel.AppDestination
-import com.example.ui.viewmodel.ExploreUiState
 import com.example.ui.viewmodel.MainUiState
 import com.example.ui.viewmodel.TrailViewModel
 import com.example.ui.viewmodel.toExploreUiState
@@ -48,7 +45,8 @@ internal fun SingletrackScaffoldShell(
     isTabletOrWide: Boolean,
     isExpanded: Boolean,
     showCompactTrailDetail: Boolean,
-    showCompactRideDetail: Boolean
+    showCompactRideDetail: Boolean,
+    showCompactArchivedRides: Boolean
 ) {
     val selectedTrail = state.selectedTrail
     val selectedRide = state.selectedRide
@@ -59,7 +57,11 @@ internal fun SingletrackScaffoldShell(
         contentWindowInsets = WindowInsets.safeDrawing,
         snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
         bottomBar = {
-            if (!isTabletOrWide && !showCompactTrailDetail && !showCompactRideDetail) {
+            if (!isTabletOrWide &&
+                !showCompactTrailDetail &&
+                !showCompactRideDetail &&
+                !showCompactArchivedRides
+            ) {
                 NavigationBar(
                     windowInsets = WindowInsets.safeDrawing.only(
                         WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom
@@ -78,7 +80,14 @@ internal fun SingletrackScaffoldShell(
                                     isRecording = isRecordingActive
                                 )
                             },
-                            label = { Text(dest.label) },
+                            label = {
+                                Text(
+                                    text = dest.label,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            },
                             modifier = Modifier.testTag("nav_${dest.name.lowercase()}")
                         )
                     }
@@ -112,7 +121,14 @@ internal fun SingletrackScaffoldShell(
                                     isRecording = isRecordingActive
                                 )
                             },
-                            label = { Text(dest.label) },
+                            label = {
+                                Text(
+                                    text = dest.label,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            },
                             modifier = Modifier.testTag("rail_${dest.name.lowercase()}")
                         )
                     }
@@ -153,6 +169,18 @@ internal fun SingletrackScaffoldShell(
                             showBack = true,
                             paneTopInset = topInset,
                             bottomInset = bottomInset
+                        )
+                    }
+
+                    showCompactArchivedRides -> {
+                        ArchivedRidesPane(
+                            state = state,
+                            viewModel = viewModel,
+                            actions = actions,
+                            showBack = true,
+                            topInset = topInset,
+                            bottomInset = bottomInset,
+                            modifier = Modifier.widthIn(max = 760.dp)
                         )
                     }
 
@@ -242,36 +270,55 @@ internal fun SingletrackScaffoldShell(
                     }
 
                     state.currentDestination == AppDestination.RIDE -> {
-                        if (isExpanded && selectedRide != null) {
-                            Row(modifier = Modifier.fillMaxSize()) {
+                        RideOrLogsTwoPane(
+                            isExpanded = isExpanded,
+                            selectedRide = selectedRide,
+                            state = state,
+                            viewModel = viewModel,
+                            actions = actions,
+                            topInset = topInset,
+                            bottomInset = bottomInset
+                        ) { paneModifier ->
+                            if (state.isArchivedRidesOpen) {
+                                ArchivedRidesPane(
+                                    state = state,
+                                    viewModel = viewModel,
+                                    actions = actions,
+                                    showBack = true,
+                                    topInset = topInset,
+                                    bottomInset = bottomInset,
+                                    modifier = paneModifier
+                                )
+                            } else {
                                 RideMainPane(
                                     state = state,
                                     viewModel = viewModel,
                                     actions = actions,
                                     topInset = topInset,
                                     bottomInset = bottomInset,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                VerticalDivider()
-                                RideDetailPane(
-                                    ride = selectedRide,
-                                    state = state,
-                                    viewModel = viewModel,
-                                    actions = actions,
-                                    showBack = false,
-                                    paneTopInset = topInset,
-                                    bottomInset = bottomInset,
-                                    modifier = Modifier.weight(1f)
+                                    modifier = paneModifier
                                 )
                             }
-                        } else {
-                            RideMainPane(
+                        }
+                    }
+
+                    state.currentDestination == AppDestination.LOGS -> {
+                        RideOrLogsTwoPane(
+                            isExpanded = isExpanded,
+                            selectedRide = selectedRide,
+                            state = state,
+                            viewModel = viewModel,
+                            actions = actions,
+                            topInset = topInset,
+                            bottomInset = bottomInset
+                        ) { paneModifier ->
+                            LogsMainPane(
                                 state = state,
                                 viewModel = viewModel,
                                 actions = actions,
                                 topInset = topInset,
                                 bottomInset = bottomInset,
-                                modifier = Modifier.widthIn(max = 760.dp)
+                                modifier = paneModifier
                             )
                         }
                     }
@@ -279,136 +326,4 @@ internal fun SingletrackScaffoldShell(
             }
         }
     }
-}
-
-@Composable
-private fun ExplorePane(
-    state: ExploreUiState,
-    viewModel: TrailViewModel,
-    actions: SingletrackAppActions,
-    paneTopInset: Dp,
-    bottomInset: Dp,
-    modifier: Modifier = Modifier
-) {
-    ExploreScreen(
-        state = state,
-        onRequestLocationPermission = actions.onRequestLocationPermission,
-        onOpenLocationPicker = actions.onOpenExploreLocationPicker,
-        onOpenSettings = actions.onOpenSettings,
-        onRefreshTrails = viewModel::refreshActiveLocationTrails,
-        onDownloadRegion = viewModel::downloadActiveRegionForOffline,
-        onSearchQueryChange = viewModel::updateSearchQuery,
-        onSelectDifficulty = viewModel::selectDifficultyFilter,
-        onSelectSortOrder = viewModel::selectSortOrder,
-        onSelectViewMode = viewModel::setViewMode,
-        onOpenTrailDetail = viewModel::openTrailDetail,
-        onExpandFullScreenMap = actions.onExpandFullScreenMap,
-        modifier = modifier,
-        topInset = paneTopInset,
-        bottomInset = bottomInset
-    )
-}
-
-@Composable
-private fun TrailDetailPane(
-    trail: Trail,
-    state: MainUiState,
-    viewModel: TrailViewModel,
-    actions: SingletrackAppActions,
-    showBack: Boolean,
-    paneTopInset: Dp,
-    bottomInset: Dp,
-    modifier: Modifier = Modifier
-) {
-    TrailDetailScreen(
-        trail = trail,
-        isLoadingGeometry = state.isLoadingTrailGeometry,
-        isLoadingElevation = state.isLoadingElevation,
-        measurementUnit = state.measurementUnit,
-        showBackNavigation = showBack,
-        onBack = viewModel::closeTrailDetail,
-        onOpenSettings = actions.onOpenSettings,
-        onRecordRideOnTrail = viewModel::startRideForTrail,
-        onExpandOnTopoMap = actions.onExpandTrailOnTopoMap,
-        modifier = modifier,
-        topInset = paneTopInset,
-        bottomInset = bottomInset
-    )
-}
-
-@Composable
-private fun RideMainPane(
-    state: MainUiState,
-    viewModel: TrailViewModel,
-    actions: SingletrackAppActions,
-    topInset: Dp,
-    bottomInset: Dp,
-    modifier: Modifier = Modifier
-) {
-    RideScreen(
-        activeRide = state.activeRide,
-        recordedRides = state.recordedRides,
-        measurementUnit = state.measurementUnit,
-        bleSensorState = state.bleSensorState,
-        healthConnectStatus = state.healthConnectStatus,
-        syncingRideId = state.syncingRideId,
-        hasLocationPermission = state.hasLocationPermission,
-        onOpenSettings = actions.onOpenSettings,
-        onOpenRecordingScreen = viewModel::openRecordingScreen,
-        onRequestLocationPermission = actions.onRequestLocationPermission,
-        onConnectHealthConnect = actions.onConnectHealthConnect,
-        onStartRide = actions.onStartRide,
-        onPauseRide = viewModel::pauseRide,
-        onResumeRide = viewModel::resumeRide,
-        onFinishRide = viewModel::finishAndSaveRide,
-        onDiscardRide = viewModel::discardRide,
-        onOpenRideDetail = viewModel::openRideDetail,
-        onShareRideGpx = actions.onShareRideGpx,
-        onSyncRide = viewModel::syncRideToHealthConnect,
-        onDeleteRide = viewModel::deleteRide,
-        gpxNavigation = state.gpxNavigation,
-        onSelectGpxFile = actions.onSelectGpxFile,
-        onStartGpxNavigation = actions.onStartGpxNavigation,
-        onStopGpxNavigation = viewModel::stopGpxNavigation,
-        onReverseGpxTrack = viewModel::reverseGpxTrack,
-        onClearGpxTrack = viewModel::clearGpxTrack,
-        onOpenGpxFullScreenMap = viewModel::openGpxFullScreenMap,
-        onToggleGpxFollowLocation = viewModel::toggleGpxFollowLocation,
-        onDisableGpxFollowLocation = viewModel::disableGpxFollowLocation,
-        voiceCuesEnabled = state.voiceCuesEnabled,
-        onToggleVoiceCues = viewModel::setVoiceCuesEnabled,
-        modifier = modifier,
-        topInset = topInset,
-        bottomInset = bottomInset
-    )
-}
-
-@Composable
-private fun RideDetailPane(
-    ride: RecordedRide,
-    state: MainUiState,
-    viewModel: TrailViewModel,
-    actions: SingletrackAppActions,
-    showBack: Boolean,
-    paneTopInset: Dp,
-    bottomInset: Dp,
-    modifier: Modifier = Modifier
-) {
-    RideDetailScreen(
-        ride = ride,
-        measurementUnit = state.measurementUnit,
-        isSyncing = state.syncingRideId == ride.id,
-        canSyncHealthConnect = state.healthConnectStatus.permissionsGranted,
-        showBackNavigation = showBack,
-        onBack = viewModel::closeRideDetail,
-        onOpenSettings = actions.onOpenSettings,
-        onExpandFullScreenMap = viewModel::openFullScreenRideMap,
-        onShareGpx = actions.onShareRideGpx,
-        onSaveGpxFile = actions.onSaveRideGpxFile,
-        onSyncHealthConnect = actions.onSyncRideOrConnect,
-        onDeleteRide = viewModel::deleteRide,
-        modifier = modifier,
-        topInset = paneTopInset,
-        bottomInset = bottomInset
-    )
 }

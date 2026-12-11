@@ -4,10 +4,13 @@ import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
 import android.view.WindowManager
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
+import androidx.core.view.WindowCompat
 import com.example.ui.components.FormatUtils
 import com.example.ui.components.LocationPickerSheet
 import com.example.ui.components.UnitSettingsDialog
@@ -143,6 +146,22 @@ internal fun KeepScreenAwakeEffect(keepAwake: Boolean) {
             if (!view.isInEditMode) {
                 view.keepScreenOn = false
                 window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            }
+        }
+    }
+}
+
+@Composable
+internal fun SystemBarsAppearanceEffect(hasDarkTopHeader: Boolean) {
+    val isDark = isSystemInDarkTheme()
+    val view = LocalView.current
+    SideEffect {
+        if (!view.isInEditMode) {
+            val window = findHostActivity(view.context)?.window
+            if (window != null) {
+                val controller = WindowCompat.getInsetsController(window, view)
+                controller.isAppearanceLightStatusBars = !isDark && !hasDarkTopHeader
+                controller.isAppearanceLightNavigationBars = !isDark
             }
         }
     }

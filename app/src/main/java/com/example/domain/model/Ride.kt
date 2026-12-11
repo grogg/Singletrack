@@ -34,7 +34,8 @@ data class RecordedRide(
     val sensorName: String? = null,
     val avgHeartRateBpm: Int? = null,
     val maxHeartRateBpm: Int? = null,
-    val hrSensorName: String? = null
+    val hrSensorName: String? = null,
+    val isArchived: Boolean = false
 )
 
 enum class RideRecordingStatus {

@@ -146,43 +146,35 @@ object FormatUtils {
         NumberFormat.getIntegerInstance(Locale.US)
     }
 
-    @Volatile
-    private var cachedLocale: Locale? = null
+    private data class LocaleFormatters(
+        val locale: Locale,
+        val timestamp: DateTimeFormatter,
+        val timeOnly: DateTimeFormatter,
+        val shortDateTime: DateTimeFormatter
+    )
 
     @Volatile
-    private var cachedTimestampFormatter: DateTimeFormatter? = null
+    private var cachedFormatters: LocaleFormatters? = null
 
-    @Volatile
-    private var cachedTimeOnlyFormatter: DateTimeFormatter? = null
-
-    @Volatile
-    private var cachedShortDateTimeFormatter: DateTimeFormatter? = null
-
-    private fun refreshLocaleFormatters(): Locale {
+    private fun localeFormatters(): LocaleFormatters {
         val current = Locale.getDefault()
-        if (cachedLocale != current) {
-            cachedTimestampFormatter = DateTimeFormatter.ofPattern("MMM d, yyyy • h:mm a", current)
-            cachedTimeOnlyFormatter = DateTimeFormatter.ofPattern("h:mm a", current)
-            cachedShortDateTimeFormatter = DateTimeFormatter.ofPattern("MMM d, h:mm a", current)
-            cachedLocale = current
+        val existing = cachedFormatters
+        if (existing != null && existing.locale == current) {
+            return existing
         }
-        return current
+        return LocaleFormatters(
+            locale = current,
+            timestamp = DateTimeFormatter.ofPattern("MMM d, yyyy • h:mm a", current),
+            timeOnly = DateTimeFormatter.ofPattern("h:mm a", current),
+            shortDateTime = DateTimeFormatter.ofPattern("MMM d, h:mm a", current)
+        ).also { cachedFormatters = it }
     }
 
-    private fun timestampFormatter(): DateTimeFormatter {
-        refreshLocaleFormatters()
-        return cachedTimestampFormatter ?: DateTimeFormatter.ofPattern("MMM d, yyyy • h:mm a", Locale.getDefault())
-    }
+    private fun timestampFormatter(): DateTimeFormatter = localeFormatters().timestamp
 
-    private fun timeOnlyFormatter(): DateTimeFormatter {
-        refreshLocaleFormatters()
-        return cachedTimeOnlyFormatter ?: DateTimeFormatter.ofPattern("h:mm a", Locale.getDefault())
-    }
+    private fun timeOnlyFormatter(): DateTimeFormatter = localeFormatters().timeOnly
 
-    private fun shortDateTimeFormatter(): DateTimeFormatter {
-        refreshLocaleFormatters()
-        return cachedShortDateTimeFormatter ?: DateTimeFormatter.ofPattern("MMM d, h:mm a", Locale.getDefault())
-    }
+    private fun shortDateTimeFormatter(): DateTimeFormatter = localeFormatters().shortDateTime
 
     fun distanceValue(miles: Double, unit: MeasurementUnit): Double {
         return when (unit) {

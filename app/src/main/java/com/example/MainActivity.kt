@@ -10,14 +10,12 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -25,9 +23,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
-import androidx.core.view.WindowCompat
 import androidx.health.connect.client.PermissionController
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -44,13 +40,14 @@ import com.example.domain.model.RideRecordingStatus
 import com.example.ui.components.GpxNavigatorTopoMap
 import com.example.ui.components.RecordedRideTopoMap
 import com.example.ui.components.TrailRadarMap
+import com.example.ui.screens.GPX_MIME_TYPES
 import com.example.ui.screens.KeepScreenAwakeEffect
 import com.example.ui.screens.LiveRideCockpitScreen
 import com.example.ui.screens.PickerPurpose
 import com.example.ui.screens.SingletrackAppActions
 import com.example.ui.screens.SingletrackModals
 import com.example.ui.screens.SingletrackScaffoldShell
-import com.example.ui.screens.findHostActivity
+import com.example.ui.screens.SystemBarsAppearanceEffect
 import com.example.ui.theme.SingletrackTheme
 import com.example.ui.viewmodel.AppDestination
 import com.example.ui.viewmodel.BlePermissionAction
@@ -332,6 +329,7 @@ fun SingletrackApp(
             },
             onShareRideGpx = shareRideGpx,
             onSaveRideGpxFile = saveRideGpxFile,
+            onSetRideArchived = viewModel::setRideArchived,
             onSelectGpxFile = launchSelectGpxFile,
             onStartGpxNavigation = {
                 if (viewModel.uiState.value.hasLocationPermission) {
@@ -351,11 +349,14 @@ fun SingletrackApp(
             state.currentDestination == AppDestination.EXPLORE &&
             state.selectedTrail != null
         val showCompactRideDetail = !isExpanded &&
-            state.currentDestination == AppDestination.RIDE &&
+            (state.currentDestination == AppDestination.RIDE ||
+                state.currentDestination == AppDestination.LOGS) &&
             state.selectedRide != null
+        val showCompactArchivedRides = !isExpanded &&
+            state.currentDestination == AppDestination.RIDE &&
+            state.isArchivedRidesOpen &&
+            state.selectedRide == null
 
-        val isDark = isSystemInDarkTheme()
-        val view = LocalView.current
         val selectedTrail = state.selectedTrail
         val selectedRide = state.selectedRide
         val activeLocation = state.activeLocation
@@ -366,6 +367,7 @@ fun SingletrackApp(
                 !state.gpxNavigation.isFullScreenMap &&
                 !showCompactTrailDetail &&
                 !showCompactRideDetail &&
+                !showCompactArchivedRides &&
                 state.currentDestination == AppDestination.EXPLORE &&
                 !(isExpanded && selectedTrail != null)
             )
@@ -373,17 +375,7 @@ fun SingletrackApp(
         val keepScreenAwake = state.activeRide.status == RideRecordingStatus.RECORDING ||
             state.gpxNavigation.isNavigating
         KeepScreenAwakeEffect(keepAwake = keepScreenAwake)
-
-        SideEffect {
-            if (!view.isInEditMode) {
-                val window = findHostActivity(view.context)?.window
-                if (window != null) {
-                    val controller = WindowCompat.getInsetsController(window, view)
-                    controller.isAppearanceLightStatusBars = !isDark && !hasDarkTopHeader
-                    controller.isAppearanceLightNavigationBars = !isDark
-                }
-            }
-        }
+        SystemBarsAppearanceEffect(hasDarkTopHeader = hasDarkTopHeader)
 
         SingletrackScaffoldShell(
             state = state,
@@ -393,7 +385,8 @@ fun SingletrackApp(
             isTabletOrWide = isTabletOrWide,
             isExpanded = isExpanded,
             showCompactTrailDetail = showCompactTrailDetail,
-            showCompactRideDetail = showCompactRideDetail
+            showCompactRideDetail = showCompactRideDetail,
+            showCompactArchivedRides = showCompactArchivedRides
         )
 
         if (state.isRecordingScreenOpen) {
@@ -488,11 +481,3 @@ fun SingletrackApp(
         onConnectHealthConnect = launchHcPermissions
     )
 }
-
-private val GPX_MIME_TYPES = arrayOf(
-    "application/gpx+xml",
-    "application/xml",
-    "text/xml",
-    "application/octet-stream",
-    "*/*"
-)

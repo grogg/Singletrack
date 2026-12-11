@@ -54,7 +54,8 @@ fun RideDetailScreen(
     onDeleteRide: (String) -> Unit,
     modifier: Modifier = Modifier,
     topInset: Dp = 0.dp,
-    bottomInset: Dp = 0.dp
+    bottomInset: Dp = 0.dp,
+    onSetRideArchived: (RecordedRide, Boolean) -> Unit = { _, _ -> }
 ) {
     if (showBackNavigation) {
         BackHandler(onBack = onBack)
@@ -205,6 +206,7 @@ fun RideDetailScreen(
                 onShareGpx = onShareGpx,
                 onSaveGpxFile = onSaveGpxFile,
                 onSyncHealthConnect = onSyncHealthConnect,
+                onSetRideArchived = onSetRideArchived,
                 onDeleteRide = onDeleteRide,
                 onBack = onBack
             )

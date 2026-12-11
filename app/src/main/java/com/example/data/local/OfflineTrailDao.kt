@@ -72,6 +72,9 @@ interface OfflineTrailDao {
     @Query("UPDATE recorded_rides SET syncedToHealthConnect = 1, healthConnectSessionId = :sessionId WHERE id = :rideId")
     suspend fun markRideSynced(rideId: String, sessionId: String?)
 
+    @Query("UPDATE recorded_rides SET isArchived = :archived WHERE id = :rideId")
+    suspend fun setRideArchived(rideId: String, archived: Boolean)
+
     @Query("DELETE FROM recorded_rides WHERE id = :rideId")
     suspend fun deleteRideById(rideId: String)
 }

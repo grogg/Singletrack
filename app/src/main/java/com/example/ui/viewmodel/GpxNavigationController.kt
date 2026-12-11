@@ -78,6 +78,7 @@ internal class GpxNavigationController(
                         currentDestination = if (openViewer) AppDestination.RIDE else state.currentDestination,
                         selectedTrail = if (openViewer) null else state.selectedTrail,
                         selectedRide = if (openViewer) null else state.selectedRide,
+                        isArchivedRidesOpen = if (openViewer) false else state.isArchivedRidesOpen,
                         isFullScreenMap = if (openViewer) false else state.isFullScreenMap,
                         isFullScreenRideMap = if (openViewer) false else state.isFullScreenRideMap,
                         isRecordingScreenOpen = if (openViewer) false else state.isRecordingScreenOpen,
@@ -258,6 +259,36 @@ internal class GpxNavigationController(
         )
         if (cue != null) {
             voiceCueSpeaker.speak(cue.text, interrupt = cue.interrupt)
+        }
+    }
+
+    fun openFullScreenMap() {
+        uiState.update { state ->
+            if (state.gpxNavigation.track == null) state
+            else state.copy(gpxNavigation = state.gpxNavigation.copy(isFullScreenMap = true))
+        }
+    }
+
+    fun closeFullScreenMap() {
+        uiState.update { state ->
+            state.copy(gpxNavigation = state.gpxNavigation.copy(isFullScreenMap = false))
+        }
+    }
+
+    fun toggleFollowLocation() {
+        uiState.update { state ->
+            state.copy(
+                gpxNavigation = state.gpxNavigation.copy(
+                    followUserLocation = !state.gpxNavigation.followUserLocation
+                )
+            )
+        }
+    }
+
+    fun disableFollowLocation() {
+        uiState.update { state ->
+            if (!state.gpxNavigation.followUserLocation) state
+            else state.copy(gpxNavigation = state.gpxNavigation.copy(followUserLocation = false))
         }
     }
 

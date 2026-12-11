@@ -3,6 +3,7 @@ package com.example.data.repository
 import com.example.data.local.GeometrySerializer
 import com.example.data.local.OfflineTrailDao
 import com.example.data.local.RideEntity
+import com.example.domain.model.CompletedTrailLog
 import com.example.domain.model.GeoPoint
 import com.example.domain.model.RecordedRide
 import com.example.domain.model.Trail
@@ -12,12 +13,38 @@ import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 
+data class RideHistorySnapshot(
+    val activeRides: List<RecordedRide>,
+    val archivedRides: List<RecordedRide>,
+    val allRides: List<RecordedRide>,
+    val completedTrailLogs: List<CompletedTrailLog>
+)
+
 class RideRepository(
     private val dao: OfflineTrailDao
 ) {
     fun observeRecordedRides(): Flow<List<RecordedRide>> {
         return dao.observeRides()
-            .map { list -> list.map { it.toDomain() } }
+            .map { list -> list.asSequence().filter { !it.isArchived }.map { it.toDomain() }.toList() }
+            .flowOn(Dispatchers.Default)
+    }
+
+    fun observeRideHistorySnapshot(): Flow<RideHistorySnapshot> {
+        return dao.observeRides()
+            .map { list ->
+                val allRides = list.map { it.toDomain() }
+                val activeRides = ArrayList<RecordedRide>(allRides.size)
+                val archivedRides = ArrayList<RecordedRide>()
+                for (ride in allRides) {
+                    if (ride.isArchived) archivedRides.add(ride) else activeRides.add(ride)
+                }
+                RideHistorySnapshot(
+                    activeRides = activeRides,
+                    archivedRides = archivedRides,
+                    allRides = allRides,
+                    completedTrailLogs = TrailLogAggregator.buildLogs(allRides)
+                )
+            }
             .flowOn(Dispatchers.Default)
     }
 
@@ -56,6 +83,10 @@ class RideRepository(
             dao.markRideSynced(rideId, healthConnectSessionId)
         }
 
+    suspend fun setRideArchived(rideId: String, archived: Boolean) = withContext(Dispatchers.IO) {
+        dao.setRideArchived(rideId, archived)
+    }
+
     suspend fun deleteRide(rideId: String) = withContext(Dispatchers.IO) {
         dao.deleteRideById(rideId)
     }
@@ -80,7 +111,8 @@ class RideRepository(
         sensorName = sensorName,
         avgHeartRateBpm = avgHeartRateBpm,
         maxHeartRateBpm = maxHeartRateBpm,
-        hrSensorName = hrSensorName
+        hrSensorName = hrSensorName,
+        isArchived = isArchived
     )
 
     private fun RecordedRide.toEntity(): RideEntity = RideEntity(
@@ -103,6 +135,7 @@ class RideRepository(
         sensorName = sensorName,
         avgHeartRateBpm = avgHeartRateBpm,
         maxHeartRateBpm = maxHeartRateBpm,
-        hrSensorName = hrSensorName
+        hrSensorName = hrSensorName,
+        isArchived = isArchived
     )
 }

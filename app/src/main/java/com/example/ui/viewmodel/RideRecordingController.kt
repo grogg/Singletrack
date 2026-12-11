@@ -57,6 +57,7 @@ internal class RideRecordingController(
         uiState.update {
             it.copy(
                 selectedTrail = null,
+                isArchivedRidesOpen = false,
                 currentDestination = AppDestination.RIDE
             )
         }
@@ -251,6 +252,26 @@ internal class RideRecordingController(
         }
     }
 
+    fun setRideArchived(ride: RecordedRide, archived: Boolean) {
+        scope.launch {
+            rideRepository.setRideArchived(ride.id, archived)
+            uiState.update { state ->
+                val closeDetail = archived &&
+                    state.currentDestination == AppDestination.RIDE &&
+                    state.selectedRide?.id == ride.id
+                state.copy(
+                    selectedRide = if (closeDetail) null else state.selectedRide,
+                    isFullScreenRideMap = if (closeDetail) false else state.isFullScreenRideMap,
+                    snackbarMessage = if (archived) {
+                        "\"${ride.title}\" archived (kept in Logs)"
+                    } else {
+                        "\"${ride.title}\" restored to Ride tab"
+                    }
+                )
+            }
+        }
+    }
+
     fun deleteRide(rideId: String) {
         scope.launch {
             rideRepository.deleteRide(rideId)
@@ -261,17 +282,12 @@ internal class RideRecordingController(
     fun saveRideGpxToUri(uri: Uri, ride: RecordedRide) {
         scope.launch {
             runCatching {
-                withContext(Dispatchers.IO) {
-                    GpxExporter.writeGpxToUri(application, uri, ride)
-                }
+                withContext(Dispatchers.IO) { GpxExporter.writeGpxToUri(application, uri, ride) }
             }.onSuccess {
-                uiState.update {
-                    it.copy(snackbarMessage = "Saved ${GpxExporter.buildSuggestedFileName(ride)}")
-                }
+                uiState.update { it.copy(snackbarMessage = "Saved ${GpxExporter.buildSuggestedFileName(ride)}") }
             }.onFailure { err ->
-                uiState.update {
-                    it.copy(snackbarMessage = "Failed to save GPX: ${err.localizedMessage ?: "Write error"}")
-                }
+                val detail = err.localizedMessage ?: "Write error"
+                uiState.update { it.copy(snackbarMessage = "Failed to save GPX: $detail") }
             }
         }
     }
@@ -279,19 +295,15 @@ internal class RideRecordingController(
     fun shareRideGpx(ride: RecordedRide, onChooserReady: (Intent) -> Unit) {
         scope.launch {
             runCatching {
-                withContext(Dispatchers.IO) {
-                    GpxExporter.buildShareGpxIntent(application, ride)
-                }
+                withContext(Dispatchers.IO) { GpxExporter.buildShareGpxIntent(application, ride) }
             }.onSuccess { intent ->
                 runCatching { onChooserReady(intent) }.onFailure { err ->
-                    uiState.update {
-                        it.copy(snackbarMessage = "Could not share GPX: ${err.localizedMessage ?: "No compatible app"}")
-                    }
+                    val detail = err.localizedMessage ?: "No compatible app"
+                    uiState.update { it.copy(snackbarMessage = "Could not share GPX: $detail") }
                 }
             }.onFailure { err ->
-                uiState.update {
-                    it.copy(snackbarMessage = "Could not share GPX: ${err.localizedMessage ?: "Export error"}")
-                }
+                val detail = err.localizedMessage ?: "Export error"
+                uiState.update { it.copy(snackbarMessage = "Could not share GPX: $detail") }
             }
         }
     }

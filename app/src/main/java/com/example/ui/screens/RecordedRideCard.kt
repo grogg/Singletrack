@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Archive
 import androidx.compose.material.icons.filled.Bluetooth
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ChevronRight
@@ -22,6 +23,7 @@ import androidx.compose.material.icons.filled.Map
 import androidx.compose.material.icons.filled.Route
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Sync
+import androidx.compose.material.icons.filled.Unarchive
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -35,6 +37,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.domain.model.MeasurementUnit
 import com.example.domain.model.RecordedRide
@@ -51,7 +54,8 @@ internal fun RecordedRideCard(
     onOpenDetail: () -> Unit,
     onShareGpx: () -> Unit,
     onSync: () -> Unit,
-    onDelete: () -> Unit
+    onDelete: () -> Unit,
+    onArchive: () -> Unit = {}
 ) {
     Card(
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -71,7 +75,12 @@ internal fun RecordedRideCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text(text = ride.title, style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        text = ride.title,
+                        style = MaterialTheme.typography.titleMedium,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
                     Text(
                         text = FormatUtils.formatDateTimeRange(ride.startTimeMillis, ride.endTimeMillis),
                         style = MaterialTheme.typography.bodySmall,
@@ -79,6 +88,29 @@ internal fun RecordedRideCard(
                     )
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(
+                        onClick = onArchive,
+                        modifier = Modifier.testTag(
+                            if (ride.isArchived) {
+                                "unarchive_ride_card_${ride.id}"
+                            } else {
+                                "archive_ride_card_${ride.id}"
+                            }
+                        )
+                    ) {
+                        Icon(
+                            imageVector = if (ride.isArchived) {
+                                Icons.Filled.Unarchive
+                            } else {
+                                Icons.Filled.Archive
+                            },
+                            contentDescription = if (ride.isArchived) {
+                                "Restore ride to Ride tab"
+                            } else {
+                                "Archive ride"
+                            }
+                        )
+                    }
                     IconButton(
                         onClick = onShareGpx,
                         modifier = Modifier.testTag("share_gpx_card_${ride.id}")

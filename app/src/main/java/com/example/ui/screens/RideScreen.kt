@@ -9,15 +9,18 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Archive
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -68,7 +71,10 @@ fun RideScreen(
     onToggleGpxFollowLocation: () -> Unit = {},
     onDisableGpxFollowLocation: () -> Unit = {},
     voiceCuesEnabled: Boolean = true,
-    onToggleVoiceCues: (Boolean) -> Unit = {}
+    onToggleVoiceCues: (Boolean) -> Unit = {},
+    archivedRideCount: Int = 0,
+    onArchiveRide: (RecordedRide) -> Unit = {},
+    onOpenArchivedRides: () -> Unit = {}
 ) {
     LazyColumn(
         modifier = modifier
@@ -143,14 +149,21 @@ fun RideScreen(
 
         if (recordedRides.isEmpty()) {
             item(key = "empty_rides") {
+                val emptyText = if (archivedRideCount > 0) {
+                    "All $archivedRideCount saved ${if (archivedRideCount == 1) "ride is" else "rides are"} archived. Tap Archived Rides below to view or restore them, or start a new ride above."
+                } else {
+                    "No rides recorded yet. Hit Start Ride above—or tap Record Ride on any trail—to log distance, route, cadence, and elevation."
+                }
                 Card(
                     colors = CardDefaults.cardColors(
                         containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
                     ),
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("ride_empty_history_card")
                 ) {
                     Text(
-                        text = "No rides recorded yet. Hit Start Ride above—or tap Record Ride on any trail—to log distance, route, cadence, and elevation.",
+                        text = emptyText,
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(16.dp)
@@ -173,7 +186,30 @@ fun RideScreen(
                             onConnectHealthConnect()
                         }
                     },
-                    onDelete = { onDeleteRide(ride.id) }
+                    onDelete = { onDeleteRide(ride.id) },
+                    onArchive = { onArchiveRide(ride) }
+                )
+            }
+        }
+
+        item(key = "archived_rides_button") {
+            OutlinedButton(
+                onClick = onOpenArchivedRides,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("open_archived_rides_button")
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Archive,
+                    contentDescription = null
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = if (archivedRideCount > 0) {
+                        "Archived Rides ($archivedRideCount)"
+                    } else {
+                        "Archived Rides"
+                    }
                 )
             }
         }

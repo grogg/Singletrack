@@ -628,7 +628,7 @@ class TrailViewModelRobolectricTest {
             healthConnectSyncManager = HealthConnectSyncManager(app),
             voiceCueAlertEngine = VoiceCueAlertEngine(),
             voiceCueSpeaker = object : VoiceCueSpeaker {
-                override fun speak(message: String, interrupt: Boolean) = Unit
+                override fun speak(text: String, interrupt: Boolean) = Unit
                 override fun stop() = Unit
                 override fun release() = Unit
             },
@@ -679,6 +679,255 @@ class TrailViewModelRobolectricTest {
             controller.clear()
             scope.cancel()
             RideRecordingService.stopNotification(app)
+            Thread { SingletrackDatabase.getInstance(app).clearAllTables() }.apply {
+                start()
+                join()
+            }
+        }
+    }
+
+    @Test
+    fun `completedTrailLogs queries only rides that remain saved in Room and updates when rides are deleted`() = runBlocking {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        Thread { SingletrackDatabase.getInstance(app).clearAllTables() }.apply {
+            start()
+            join()
+        }
+
+        val dao = SingletrackDatabase.getInstance(app).offlineTrailDao()
+        val rideRepo = RideRepository(dao)
+
+        val fastRide = RecordedRide(
+            id = "saved-fast",
+            title = "Amasa Fast",
+            trailName = "Amasa Back",
+            startTimeMillis = 1_700_200_000_000L,
+            endTimeMillis = 1_700_201_200_000L,
+            durationSeconds = 1_200L,
+            distanceMiles = 6.0,
+            avgSpeedMph = 15.0,
+            maxSpeedMph = 22.0,
+            elevationGainFeet = 600.0,
+            routePoints = listOf(GeoPoint(38.53, -109.59), GeoPoint(38.54, -109.58))
+        )
+        val slowRide = RecordedRide(
+            id = "saved-slow",
+            title = "Amasa Cruise",
+            trailName = "Amasa Back",
+            startTimeMillis = 1_700_100_000_000L,
+            endTimeMillis = 1_700_101_900_000L,
+            durationSeconds = 1_900L,
+            distanceMiles = 6.0,
+            avgSpeedMph = 10.5,
+            maxSpeedMph = 18.0,
+            elevationGainFeet = 600.0,
+            routePoints = listOf(GeoPoint(38.53, -109.59), GeoPoint(38.54, -109.58))
+        )
+        rideRepo.saveRide(fastRide)
+        rideRepo.saveRide(slowRide)
+
+        val store = ViewModelStore()
+        val viewModel = ViewModelProvider(
+            store,
+            ViewModelProvider.AndroidViewModelFactory(app)
+        )[TrailViewModel::class.java]
+
+        try {
+            val deadline1 = System.currentTimeMillis() + 6_000L
+            while (viewModel.uiState.value.completedTrailLogs.isEmpty() && System.currentTimeMillis() < deadline1) {
+                ShadowLooper.idleMainLooper()
+                Thread.sleep(25L)
+            }
+            ShadowLooper.idleMainLooper()
+
+            viewModel.selectDestination(AppDestination.LOGS)
+            assertEquals(AppDestination.LOGS, viewModel.uiState.value.currentDestination)
+            val initialLog = viewModel.uiState.value.completedTrailLogs.single()
+            assertEquals("Amasa Back", initialLog.trailName)
+            assertEquals(1_200L, initialLog.bestTimeSeconds)
+            assertEquals(2, initialLog.totalRides)
+
+            // Deleting the faster ride updates Logs best time strictly from remaining saved rides
+            viewModel.deleteRide("saved-fast")
+            val deadline2 = System.currentTimeMillis() + 6_000L
+            while ((viewModel.uiState.value.completedTrailLogs.firstOrNull()?.totalRides ?: 0) > 1 &&
+                System.currentTimeMillis() < deadline2
+            ) {
+                ShadowLooper.idleMainLooper()
+                Thread.sleep(25L)
+            }
+            ShadowLooper.idleMainLooper()
+
+            val afterFirstDelete = viewModel.uiState.value.completedTrailLogs.single()
+            assertEquals(1_900L, afterFirstDelete.bestTimeSeconds)
+            assertEquals(1, afterFirstDelete.totalRides)
+
+            // Deleting the last ride removes the trail completely from Logs
+            viewModel.deleteRide("saved-slow")
+            val deadline3 = System.currentTimeMillis() + 6_000L
+            while (viewModel.uiState.value.completedTrailLogs.isNotEmpty() && System.currentTimeMillis() < deadline3) {
+                ShadowLooper.idleMainLooper()
+                Thread.sleep(25L)
+            }
+            ShadowLooper.idleMainLooper()
+
+            assertTrue(viewModel.uiState.value.completedTrailLogs.isEmpty())
+        } finally {
+            store.clear()
+            Thread { SingletrackDatabase.getInstance(app).clearAllTables() }.apply {
+                start()
+                join()
+            }
+        }
+    }
+
+    @Test
+    fun `archiving a ride hides it from Ride tab while keeping it in Logs and allows restoring`() = runBlocking {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        Thread { SingletrackDatabase.getInstance(app).clearAllTables() }.apply {
+            start()
+            join()
+        }
+
+        val dao = SingletrackDatabase.getInstance(app).offlineTrailDao()
+        val rideRepo = RideRepository(dao)
+
+        val fastRide = RecordedRide(
+            id = "archive-fast",
+            title = "Whole Enchilada Best",
+            trailName = "Whole Enchilada",
+            startTimeMillis = 1_700_300_000_000L,
+            endTimeMillis = 1_700_301_200_000L,
+            durationSeconds = 1_200L,
+            distanceMiles = 12.0,
+            avgSpeedMph = 18.0,
+            maxSpeedMph = 27.0,
+            elevationGainFeet = 1400.0,
+            routePoints = listOf(GeoPoint(38.55, -109.42), GeoPoint(38.57, -109.54))
+        )
+        val slowRide = RecordedRide(
+            id = "active-slow",
+            title = "Whole Enchilada Chill",
+            trailName = "Whole Enchilada",
+            startTimeMillis = 1_700_250_000_000L,
+            endTimeMillis = 1_700_252_000_000L,
+            durationSeconds = 2_000L,
+            distanceMiles = 12.0,
+            avgSpeedMph = 12.0,
+            maxSpeedMph = 21.0,
+            elevationGainFeet = 1400.0,
+            routePoints = listOf(GeoPoint(38.55, -109.42), GeoPoint(38.57, -109.54))
+        )
+        rideRepo.saveRide(fastRide)
+        rideRepo.saveRide(slowRide)
+
+        val store = ViewModelStore()
+        val viewModel = ViewModelProvider(
+            store,
+            ViewModelProvider.AndroidViewModelFactory(app)
+        )[TrailViewModel::class.java]
+
+        try {
+            val deadline1 = System.currentTimeMillis() + 6_000L
+            while (viewModel.uiState.value.recordedRides.size < 2 && System.currentTimeMillis() < deadline1) {
+                ShadowLooper.idleMainLooper()
+                Thread.sleep(25L)
+            }
+            ShadowLooper.idleMainLooper()
+            assertEquals(2, viewModel.uiState.value.recordedRides.size)
+
+            // Archive the fastest ride
+            viewModel.setRideArchived(fastRide, true)
+            val deadline2 = System.currentTimeMillis() + 6_000L
+            while (viewModel.uiState.value.archivedRides.size != 1 && System.currentTimeMillis() < deadline2) {
+                ShadowLooper.idleMainLooper()
+                Thread.sleep(25L)
+            }
+            ShadowLooper.idleMainLooper()
+
+            val archivedState = viewModel.uiState.value
+            assertEquals(listOf("active-slow"), archivedState.recordedRides.map { it.id })
+            assertEquals(listOf("archive-fast"), archivedState.archivedRides.map { it.id })
+            assertEquals(2, archivedState.totalSavedRideCount)
+            assertEquals(listOf("active-slow"), rideRepo.observeRecordedRides().first().map { it.id })
+
+            val log = archivedState.completedTrailLogs.single()
+            assertEquals(1_200L, log.bestTimeSeconds)
+            assertEquals(2, log.totalRides)
+            assertTrue(log.entries.first { it.ride.id == "archive-fast" }.ride.isArchived)
+
+            // Restore the archived ride
+            val archivedEntry = archivedState.archivedRides.single()
+            viewModel.setRideArchived(archivedEntry, false)
+            val deadline3 = System.currentTimeMillis() + 6_000L
+            while (viewModel.uiState.value.archivedRides.isNotEmpty() && System.currentTimeMillis() < deadline3) {
+                ShadowLooper.idleMainLooper()
+                Thread.sleep(25L)
+            }
+            ShadowLooper.idleMainLooper()
+
+            assertEquals(2, viewModel.uiState.value.recordedRides.size)
+            assertTrue(viewModel.uiState.value.archivedRides.isEmpty())
+        } finally {
+            store.clear()
+            Thread { SingletrackDatabase.getInstance(app).clearAllTables() }.apply {
+                start()
+                join()
+            }
+        }
+    }
+
+    @Test
+    fun `archived rides navigation state returns from ride detail and clears when switching tabs`() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val store = ViewModelStore()
+        val viewModel = ViewModelProvider(
+            store,
+            ViewModelProvider.AndroidViewModelFactory(app)
+        )[TrailViewModel::class.java]
+
+        val sampleArchivedRide = RecordedRide(
+            id = "nav-archived-1",
+            title = "Nav Archived Ride",
+            trailName = "Portal",
+            startTimeMillis = 1_700_100_000_000L,
+            endTimeMillis = 1_700_101_000_000L,
+            durationSeconds = 1_000L,
+            distanceMiles = 5.0,
+            avgSpeedMph = 12.0,
+            maxSpeedMph = 20.0,
+            elevationGainFeet = 400.0,
+            routePoints = emptyList(),
+            isArchived = true
+        )
+
+        try {
+            viewModel.selectDestination(AppDestination.RIDE)
+            assertFalse(viewModel.uiState.value.isArchivedRidesOpen)
+
+            viewModel.openArchivedRides()
+            assertTrue(viewModel.uiState.value.isArchivedRidesOpen)
+            assertNull(viewModel.uiState.value.selectedRide)
+
+            viewModel.openRideDetail(sampleArchivedRide)
+            assertTrue(viewModel.uiState.value.isArchivedRidesOpen)
+            assertEquals("nav-archived-1", viewModel.uiState.value.selectedRide?.id)
+
+            // Closing ride detail keeps user on Archived Rides screen
+            viewModel.closeRideDetail()
+            assertTrue(viewModel.uiState.value.isArchivedRidesOpen)
+            assertNull(viewModel.uiState.value.selectedRide)
+
+            viewModel.closeArchivedRides()
+            assertFalse(viewModel.uiState.value.isArchivedRidesOpen)
+
+            // Switching to another tab clears archived rides screen state
+            viewModel.openArchivedRides()
+            assertTrue(viewModel.uiState.value.isArchivedRidesOpen)
+            viewModel.selectDestination(AppDestination.LOGS)
+            assertFalse(viewModel.uiState.value.isArchivedRidesOpen)
+        } finally {
+            store.clear()
             Thread { SingletrackDatabase.getInstance(app).clearAllTables() }.apply {
                 start()
                 join()

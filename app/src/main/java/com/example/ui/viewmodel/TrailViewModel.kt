@@ -36,14 +36,6 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.yield
 
-enum class BlePermissionAction {
-    CONNECT_ALL,
-    SCAN_CSC,
-    SCAN_HR,
-    CONNECT_CSC,
-    CONNECT_HR
-}
-
 class TrailViewModel(application: Application) : AndroidViewModel(application) {
     private val database = SingletrackDatabase.getInstance(application)
     private val trailRepository = TrailRepository(database.offlineTrailDao())
@@ -137,13 +129,16 @@ class TrailViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         viewModelScope.launch {
-            rideRepository.observeRecordedRides().collect { rides ->
+            rideRepository.observeRideHistorySnapshot().collect { snapshot ->
                 _uiState.update { state ->
                     val updatedSelected = state.selectedRide?.let { sel ->
-                        rides.firstOrNull { it.id == sel.id }
+                        snapshot.allRides.firstOrNull { it.id == sel.id }
                     }
                     state.copy(
-                        recordedRides = rides,
+                        recordedRides = snapshot.activeRides,
+                        archivedRides = snapshot.archivedRides,
+                        totalSavedRideCount = snapshot.allRides.size,
+                        completedTrailLogs = snapshot.completedTrailLogs,
                         selectedRide = updatedSelected,
                         isFullScreenRideMap = if (updatedSelected == null) false else state.isFullScreenRideMap
                     )
@@ -183,7 +178,15 @@ class TrailViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun selectDestination(destination: AppDestination) {
-        _uiState.update { it.copy(currentDestination = destination) }
+        _uiState.update { state ->
+            val switchedTab = state.currentDestination != destination
+            state.copy(
+                currentDestination = destination,
+                selectedRide = if (switchedTab) null else state.selectedRide,
+                isArchivedRidesOpen = if (switchedTab) false else state.isArchivedRidesOpen,
+                isFullScreenRideMap = if (switchedTab) false else state.isFullScreenRideMap
+            )
+        }
         if (destination == AppDestination.RIDE) {
             refreshHealthConnectStatus()
             bleSensorManager.refreshCapabilities()
@@ -250,17 +253,13 @@ class TrailViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(snackbarMessage = "Bluetooth heart rate monitor unpaired") }
     }
 
-    fun openRideDetail(ride: RecordedRide) {
-        _uiState.update { it.copy(selectedRide = ride, isFullScreenRideMap = false) }
-    }
-
-    fun closeRideDetail() {
-        _uiState.update { it.copy(selectedRide = null, isFullScreenRideMap = false) }
-    }
-
+    fun openArchivedRides() = _uiState.update { it.copy(isArchivedRidesOpen = true, selectedRide = null) }
+    fun closeArchivedRides() = _uiState.update { it.copy(isArchivedRidesOpen = false, selectedRide = null) }
+    fun openRideDetail(ride: RecordedRide) = _uiState.update { it.copy(selectedRide = ride, isFullScreenRideMap = false) }
+    fun closeRideDetail() = _uiState.update { it.copy(selectedRide = null, isFullScreenRideMap = false) }
     fun openFullScreenRideMap() = _uiState.update { it.copy(isFullScreenRideMap = true) }
     fun closeFullScreenRideMap() = _uiState.update { it.copy(isFullScreenRideMap = false) }
-    fun openRecordingScreen() = _uiState.update { it.copy(isRecordingScreenOpen = true) }
+    fun openRecordingScreen() = _uiState.update { it.copy(isRecordingScreenOpen = true, isArchivedRidesOpen = false) }
     fun closeRecordingScreen() = _uiState.update { it.copy(isRecordingScreenOpen = false) }
 
     fun selectGpxFile(uri: Uri) = gpxController.selectGpxFile(uri)
@@ -269,36 +268,10 @@ class TrailViewModel(application: Application) : AndroidViewModel(application) {
     fun stopGpxNavigation() = gpxController.stopGpxNavigation(clearTrack = false)
     fun reverseGpxTrack() = gpxController.reverseGpxTrack()
     fun clearGpxTrack() = gpxController.stopGpxNavigation(clearTrack = true)
-
-    fun openGpxFullScreenMap() {
-        _uiState.update { state ->
-            if (state.gpxNavigation.track == null) state
-            else state.copy(gpxNavigation = state.gpxNavigation.copy(isFullScreenMap = true))
-        }
-    }
-
-    fun closeGpxFullScreenMap() {
-        _uiState.update { state ->
-            state.copy(gpxNavigation = state.gpxNavigation.copy(isFullScreenMap = false))
-        }
-    }
-
-    fun toggleGpxFollowLocation() {
-        _uiState.update { state ->
-            state.copy(
-                gpxNavigation = state.gpxNavigation.copy(
-                    followUserLocation = !state.gpxNavigation.followUserLocation
-                )
-            )
-        }
-    }
-
-    fun disableGpxFollowLocation() {
-        _uiState.update { state ->
-            if (!state.gpxNavigation.followUserLocation) state
-            else state.copy(gpxNavigation = state.gpxNavigation.copy(followUserLocation = false))
-        }
-    }
+    fun openGpxFullScreenMap() = gpxController.openFullScreenMap()
+    fun closeGpxFullScreenMap() = gpxController.closeFullScreenMap()
+    fun toggleGpxFollowLocation() = gpxController.toggleFollowLocation()
+    fun disableGpxFollowLocation() = gpxController.disableFollowLocation()
 
     fun setVoiceCuesEnabled(enabled: Boolean) {
         appPreferences.voiceCuesEnabled = enabled
@@ -478,6 +451,7 @@ class TrailViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun syncRideToHealthConnect(ride: RecordedRide) = rideController.syncRideToHealthConnect(ride)
+    fun setRideArchived(ride: RecordedRide, archived: Boolean) = rideController.setRideArchived(ride, archived)
     fun deleteRide(rideId: String) = rideController.deleteRide(rideId)
     fun saveRideGpxToUri(uri: Uri, ride: RecordedRide) = rideController.saveRideGpxToUri(uri, ride)
     fun shareRideGpx(ride: RecordedRide, onChooserReady: (Intent) -> Unit) =

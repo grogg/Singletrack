@@ -5,6 +5,7 @@ import com.example.data.health.HealthConnectAvailability
 import com.example.data.health.HealthConnectStatus
 import com.example.domain.model.ActiveRideMetrics
 import com.example.domain.model.BleSensorUiState
+import com.example.domain.model.CompletedTrailLog
 import com.example.domain.model.GpxNavigationState
 import com.example.domain.model.LocationPlace
 import com.example.domain.model.MeasurementUnit
@@ -18,7 +19,16 @@ import com.example.domain.model.TrailViewMode
 enum class AppDestination(val label: String) {
     EXPLORE("Explore"),
     OFFLINE("Offline"),
-    RIDE("Ride")
+    RIDE("Ride"),
+    LOGS("Logs")
+}
+
+enum class BlePermissionAction {
+    CONNECT_ALL,
+    SCAN_CSC,
+    SCAN_HR,
+    CONNECT_CSC,
+    CONNECT_HR
 }
 
 @Immutable
@@ -58,6 +68,10 @@ data class MainUiState(
     val isRecordingScreenOpen: Boolean = false,
     val openRecordingScreenOnStart: Boolean = false,
     val recordedRides: List<RecordedRide> = emptyList(),
+    val archivedRides: List<RecordedRide> = emptyList(),
+    val totalSavedRideCount: Int = 0,
+    val completedTrailLogs: List<CompletedTrailLog> = emptyList(),
+    val isArchivedRidesOpen: Boolean = false,
     val selectedRide: RecordedRide? = null,
     val isFullScreenRideMap: Boolean = false,
     val gpxNavigation: GpxNavigationState = GpxNavigationState(),
