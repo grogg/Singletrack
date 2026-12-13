@@ -40,11 +40,16 @@ internal class HealthConnectRideController(
         }
         if (enabled) {
             refreshConnectedSnapshot()
-            syncLiveHrPolling(uiState.value.activeRide.status)
+            syncLiveHrPolling()
         } else {
             liveHrPollingJob?.cancel()
             liveHrPollingJob = null
         }
+    }
+
+    fun onHealthStatusRefreshed() {
+        refreshConnectedSnapshot()
+        syncLiveHrPolling()
     }
 
     fun refreshConnectedSnapshot() {
@@ -74,8 +79,10 @@ internal class HealthConnectRideController(
         }
     }
 
-    fun syncLiveHrPolling(status: RideRecordingStatus) {
-        if (status != RideRecordingStatus.RECORDING) {
+    fun syncLiveHrPolling(status: RideRecordingStatus = uiState.value.activeRide.status) {
+        val state = uiState.value
+        val shouldPoll = state.isRecordingScreenOpen || status == RideRecordingStatus.RECORDING
+        if (!shouldPoll) {
             liveHrPollingJob?.cancel()
             liveHrPollingJob = null
             if (status == RideRecordingStatus.IDLE) {
@@ -83,14 +90,19 @@ internal class HealthConnectRideController(
             }
             return
         }
-        val state = uiState.value
-        if (!state.useHealthConnectData || !state.healthConnectStatus.hasHeartRateRead) return
+        if (!state.useHealthConnectData || !state.healthConnectStatus.hasHeartRateRead) {
+            liveHrPollingJob?.cancel()
+            liveHrPollingJob = null
+            return
+        }
         if (liveHrPollingJob?.isActive == true) return
 
         liveHrPollingJob = scope.launch {
             while (isActive) {
                 val current = uiState.value
-                if (current.activeRide.status != RideRecordingStatus.RECORDING ||
+                val stillActive = current.isRecordingScreenOpen ||
+                    current.activeRide.status == RideRecordingStatus.RECORDING
+                if (!stillActive ||
                     !current.useHealthConnectData ||
                     !current.healthConnectStatus.hasHeartRateRead
                 ) {
@@ -98,20 +110,54 @@ internal class HealthConnectRideController(
                 }
                 val now = System.currentTimeMillis()
                 if (bleSensorManager.getLatestFreshHeartRate(now) == null) {
-                    val since = maxOf(
-                        lastPolledHrTimestampMillis + 1L,
-                        (current.activeRide.startTimeMillis.takeIf { it > 0L } ?: now) - 120_000L
-                    )
+                    val isRecording = current.activeRide.status == RideRecordingStatus.RECORDING
+                    val rideWindowStart = (current.activeRide.startTimeMillis.takeIf { it > 0L } ?: now) -
+                        RIDE_HR_LOOKBACK_MS
+                    val since = if (isRecording && lastPolledHrTimestampMillis > 0L) {
+                        maxOf(lastPolledHrTimestampMillis + 1L, rideWindowStart)
+                    } else {
+                        val lastKnownSnapshotTs = current.connectedHealthSnapshot.latestHeartRateTimeMillis ?: 0L
+                        maxOf(lastKnownSnapshotTs + 1L, now - LIVE_IDLE_HR_LOOKBACK_MS)
+                    }
                     val latest = healthConnectSyncManager.readLatestHeartRateSample(since)
-                    if (latest != null && latest.timestampMillis > lastPolledHrTimestampMillis) {
-                        lastPolledHrTimestampMillis = latest.timestampMillis
-                        onApplyLiveHealthHrReading(
-                            HrSensorReading(
-                                sensorName = latest.sourceLabel ?: "Health Connect",
-                                heartRateBpm = latest.bpm,
-                                timestampMillis = latest.timestampMillis
+                    if (latest != null) {
+                        uiState.update { latestState ->
+                            val prevSnap = latestState.connectedHealthSnapshot
+                            val prevTs = prevSnap.latestHeartRateTimeMillis ?: 0L
+                            if (latest.timestampMillis >= prevTs) {
+                                val nextSources = if (!latest.sourceLabel.isNullOrBlank() &&
+                                    !prevSnap.connectedSources.contains(latest.sourceLabel)
+                                ) {
+                                    prevSnap.connectedSources + latest.sourceLabel
+                                } else {
+                                    prevSnap.connectedSources
+                                }
+                                latestState.copy(
+                                    connectedHealthSnapshot = prevSnap.copy(
+                                        latestHeartRateBpm = latest.bpm,
+                                        latestHeartRateTimeMillis = latest.timestampMillis,
+                                        latestHeartRateSource = latest.sourceLabel ?: prevSnap.latestHeartRateSource,
+                                        connectedSources = nextSources,
+                                        lastSyncedMillis = now
+                                    )
+                                )
+                            } else {
+                                latestState
+                            }
+                        }
+                        if (isRecording &&
+                            latest.timestampMillis >= rideWindowStart &&
+                            latest.timestampMillis > lastPolledHrTimestampMillis
+                        ) {
+                            lastPolledHrTimestampMillis = latest.timestampMillis
+                            onApplyLiveHealthHrReading(
+                                HrSensorReading(
+                                    sensorName = latest.sourceLabel ?: "Health Connect",
+                                    heartRateBpm = latest.bpm,
+                                    timestampMillis = latest.timestampMillis
+                                )
                             )
-                        )
+                        }
                     }
                 }
                 delay(LIVE_HR_POLL_INTERVAL_MS)
@@ -231,12 +277,30 @@ internal class HealthConnectRideController(
         }
     }
 
+    fun onPermissionsResult(granted: Set<String>) {
+        val hasWrite = granted.containsAll(HealthConnectSyncManager.CORE_PERMISSIONS)
+        val hasRead = granted.any { it in HealthConnectSyncManager.CORE_READ_PERMISSIONS }
+        val message = when {
+            hasWrite && hasRead ->
+                "Health Connect connected! Rides can sync out and read HR & metrics from Fitbit and watches."
+            hasWrite ->
+                "Health Connect write access granted. Grant read access anytime to import HR & watch data."
+            hasRead ->
+                "Health Connect read access granted for heart rate and connected device metrics."
+            else ->
+                "Health Connect permissions were not granted."
+        }
+        uiState.update { it.copy(snackbarMessage = message) }
+    }
+
     fun clear() {
         liveHrPollingJob?.cancel()
         liveHrPollingJob = null
     }
 
     companion object {
-        private const val LIVE_HR_POLL_INTERVAL_MS = 20_000L
+        private const val LIVE_HR_POLL_INTERVAL_MS = 10_000L
+        private const val RIDE_HR_LOOKBACK_MS = 120_000L
+        private const val LIVE_IDLE_HR_LOOKBACK_MS = 30 * 60_000L
     }
 }

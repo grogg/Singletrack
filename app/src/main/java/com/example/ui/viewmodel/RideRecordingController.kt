@@ -330,7 +330,7 @@ internal class RideRecordingController(
         uiState.update { state ->
             val current = state.activeRide
             if (current.status != RideRecordingStatus.RECORDING) return@update state
-            state.copy(activeRide = rideAccumulator.applyHrReading(current, reading))
+            state.copy(activeRide = rideAccumulator.applyHrReading(current, reading, isExternalHealthConnect = true))
         }
     }
 

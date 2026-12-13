@@ -23,12 +23,17 @@ import com.example.data.health.HealthRideMerger
 import com.example.data.local.AppPreferences
 import com.example.data.local.SingletrackDatabase
 import com.example.data.repository.RideRepository
+import com.example.domain.model.ActiveRideMetrics
+import com.example.domain.model.BleConnectionStatus
+import com.example.domain.model.BleSensorUiState
 import com.example.domain.model.GeoPoint
 import com.example.domain.model.MeasurementUnit
+import com.example.domain.model.PairedHrSensor
 import com.example.domain.model.RecordedRide
 import com.example.domain.model.RideSample
 import com.example.ui.components.HealthConnectWorkoutsDialog
 import com.example.ui.components.UnitSettingsDialog
+import com.example.ui.screens.LiveRideCockpitScreen
 import com.example.ui.screens.RideDetailScreen
 import com.example.ui.theme.SingletrackTheme
 import kotlinx.coroutines.flow.first
@@ -412,5 +417,77 @@ class HealthConnectDataRobolectricTest {
         composeRule.onNodeWithText("Imported from Fitbit (Fitbit Air)")
             .performScrollTo()
             .assertIsDisplayed()
+    }
+
+    @Test
+    fun `full screen recording cockpit shows live Health Connect HR and source when connected`() {
+        composeRule.setContent {
+            SingletrackTheme {
+                LiveRideCockpitScreen(
+                    activeRide = ActiveRideMetrics(),
+                    measurementUnit = MeasurementUnit.IMPERIAL,
+                    bleSensorState = BleSensorUiState(),
+                    hasLocationPermission = true,
+                    onClose = {},
+                    onOpenSettings = {},
+                    onRequestLocationPermission = {},
+                    onStartRide = {},
+                    onPauseRide = {},
+                    onResumeRide = {},
+                    onFinishRide = {},
+                    onDiscardRide = {},
+                    healthConnectHrReady = true,
+                    connectedHealthSnapshot = ConnectedHealthSnapshot(
+                        latestHeartRateBpm = 148,
+                        latestHeartRateTimeMillis = 1_700_000_000_000L,
+                        latestHeartRateSource = "Fitbit (Fitbit Air)",
+                        connectedSources = listOf("Fitbit (Fitbit Air)")
+                    )
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("cockpit_hr_card").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("Heart Rate (HC)").assertIsDisplayed()
+        composeRule.onNodeWithText("148 bpm").assertIsDisplayed()
+        composeRule.onNodeWithText("Live • Fitbit (Fitbit Air)").assertIsDisplayed()
+    }
+
+    @Test
+    fun `full screen recording cockpit prioritizes connected BLE HR over Health Connect HR`() {
+        composeRule.setContent {
+            SingletrackTheme {
+                LiveRideCockpitScreen(
+                    activeRide = ActiveRideMetrics(),
+                    measurementUnit = MeasurementUnit.IMPERIAL,
+                    bleSensorState = BleSensorUiState(
+                        pairedHrSensor = PairedHrSensor("Polar H10", "00:11:22:33:44:55"),
+                        hrConnectionStatus = BleConnectionStatus.CONNECTED,
+                        liveHeartRateBpm = 162
+                    ),
+                    hasLocationPermission = true,
+                    onClose = {},
+                    onOpenSettings = {},
+                    onRequestLocationPermission = {},
+                    onStartRide = {},
+                    onPauseRide = {},
+                    onResumeRide = {},
+                    onFinishRide = {},
+                    onDiscardRide = {},
+                    healthConnectHrReady = true,
+                    connectedHealthSnapshot = ConnectedHealthSnapshot(
+                        latestHeartRateBpm = 148,
+                        latestHeartRateSource = "Fitbit (Fitbit Air)"
+                    )
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("cockpit_hr_card").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("Heart Rate (BLE)").assertIsDisplayed()
+        composeRule.onNodeWithText("162 bpm").assertIsDisplayed()
+        composeRule.onNodeWithText("Polar H10").assertIsDisplayed()
     }
 }

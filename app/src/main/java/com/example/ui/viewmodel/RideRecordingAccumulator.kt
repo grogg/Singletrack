@@ -27,6 +27,8 @@ internal class RideRecordingAccumulator {
     private var rideHrSum: Long = 0L
     private var rideHrCount: Int = 0
     private var usedHrSensorInRide: Boolean = false
+    private var lastHealthConnectHrBpm: Int? = null
+    private var lastHealthConnectHrMillis: Long = 0L
 
     fun reset() {
         activeRidePoints.clear()
@@ -38,6 +40,8 @@ internal class RideRecordingAccumulator {
         rideHrSum = 0L
         rideHrCount = 0
         usedHrSensorInRide = false
+        lastHealthConnectHrBpm = null
+        lastHealthConnectHrMillis = 0L
     }
 
     fun lastPointOrNull(fallback: GeoPoint?): GeoPoint? =
@@ -95,9 +99,14 @@ internal class RideRecordingAccumulator {
 
     fun applyHrReading(
         current: ActiveRideMetrics,
-        reading: HrSensorReading
+        reading: HrSensorReading,
+        isExternalHealthConnect: Boolean = false
     ): ActiveRideMetrics {
         usedHrSensorInRide = true
+        if (isExternalHealthConnect) {
+            lastHealthConnectHrBpm = reading.heartRateBpm
+            lastHealthConnectHrMillis = reading.timestampMillis
+        }
         rideHrSum += reading.heartRateBpm
         rideHrCount += 1
         val nextAvgHr = (rideHrSum / rideHrCount).toInt()
@@ -109,6 +118,11 @@ internal class RideRecordingAccumulator {
             maxHeartRateBpm = nextMaxHr,
             hrSensorSourceLabel = reading.sensorName
         )
+    }
+
+    private fun freshHealthConnectHr(nowMillis: Long): Int? {
+        val bpm = lastHealthConnectHrBpm ?: return null
+        return if (nowMillis - lastHealthConnectHrMillis <= HEALTH_CONNECT_HR_FRESH_MS) bpm else null
     }
 
     fun recordLocationSample(
@@ -162,7 +176,7 @@ internal class RideRecordingAccumulator {
             speedMps = freshWheelSpeedMps ?: gpsSpeedMps,
             timestampMillis = nowMillis,
             cadenceRpm = freshCadence,
-            heartRateBpm = freshHeartRate
+            heartRateBpm = freshHeartRate ?: freshHealthConnectHr(nowMillis)
         )
         activeRideSamples.add(sample)
 
@@ -254,5 +268,6 @@ internal class RideRecordingAccumulator {
         const val METERS_PER_MILE = 1609.344
         const val MPS_TO_MPH = 2.23694
         const val METERS_TO_FEET = 3.28084
+        const val HEALTH_CONNECT_HR_FRESH_MS = 60_000L
     }
 }

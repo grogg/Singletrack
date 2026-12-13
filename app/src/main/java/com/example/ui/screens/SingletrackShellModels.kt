@@ -254,6 +254,7 @@ internal fun RideMainPane(
         onOpenArchivedRides = viewModel::openArchivedRides,
         useHealthConnectData = state.useHealthConnectData,
         onOpenHealthConnectImport = viewModel::openHealthConnectWorkoutsDialog,
+        connectedHealthSnapshot = state.connectedHealthSnapshot,
         modifier = modifier,
         topInset = topInset,
         bottomInset = bottomInset

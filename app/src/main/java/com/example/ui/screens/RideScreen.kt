@@ -29,6 +29,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.example.data.health.ConnectedHealthSnapshot
 import com.example.data.health.HealthConnectAvailability
 import com.example.data.health.HealthConnectStatus
 import com.example.domain.model.ActiveRideMetrics
@@ -78,7 +79,8 @@ fun RideScreen(
     onArchiveRide: (RecordedRide) -> Unit = {},
     onOpenArchivedRides: () -> Unit = {},
     useHealthConnectData: Boolean = true,
-    onOpenHealthConnectImport: () -> Unit = {}
+    onOpenHealthConnectImport: () -> Unit = {},
+    connectedHealthSnapshot: ConnectedHealthSnapshot = ConnectedHealthSnapshot()
 ) {
     LazyColumn(
         modifier = modifier
@@ -141,7 +143,8 @@ fun RideScreen(
                 onResumeRide = onResumeRide,
                 onFinishRide = onFinishRide,
                 onDiscardRide = onDiscardRide,
-                healthConnectHrReady = useHealthConnectData && healthConnectStatus.hasHeartRateRead
+                healthConnectHrReady = useHealthConnectData && healthConnectStatus.hasHeartRateRead,
+                connectedHealthSnapshot = connectedHealthSnapshot
             )
         }
 

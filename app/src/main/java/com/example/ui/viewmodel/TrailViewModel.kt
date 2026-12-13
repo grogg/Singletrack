@@ -116,7 +116,7 @@ class TrailViewModel(application: Application) : AndroidViewModel(application) {
             onGpxTransitionDuringRide = gpxController::maybeSpeakOffRouteAlert,
             onSyncHealthHrPolling = healthRideController::syncLiveHrPolling,
             onEnrichSavedRide = healthRideController::enrichSavedRideIfEnabled,
-            onHealthConnectStatusUpdated = healthRideController::refreshConnectedSnapshot
+            onHealthConnectStatusUpdated = healthRideController::onHealthStatusRefreshed
         )
         observeLocalData()
         observeBleSensors()
@@ -274,8 +274,17 @@ class TrailViewModel(application: Application) : AndroidViewModel(application) {
     fun closeRideDetail() = _uiState.update { it.copy(selectedRide = null, isFullScreenRideMap = false) }
     fun openFullScreenRideMap() = _uiState.update { it.copy(isFullScreenRideMap = true) }
     fun closeFullScreenRideMap() = _uiState.update { it.copy(isFullScreenRideMap = false) }
-    fun openRecordingScreen() = _uiState.update { it.copy(isRecordingScreenOpen = true, isArchivedRidesOpen = false) }
-    fun closeRecordingScreen() = _uiState.update { it.copy(isRecordingScreenOpen = false) }
+    fun openRecordingScreen() = setRecordingScreenOpen(true)
+    fun closeRecordingScreen() = setRecordingScreenOpen(false)
+    private fun setRecordingScreenOpen(open: Boolean) {
+        _uiState.update {
+            it.copy(
+                isRecordingScreenOpen = open,
+                isArchivedRidesOpen = if (open) false else it.isArchivedRidesOpen
+            )
+        }
+        healthRideController.syncLiveHrPolling()
+    }
 
     fun selectGpxFile(uri: Uri) = gpxController.selectGpxFile(uri)
     fun openExternalGpxFile(uri: Uri) = gpxController.selectGpxFile(uri, openViewer = true)
@@ -311,9 +320,7 @@ class TrailViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(openRecordingScreenOnStart = enabled) }
     }
 
-    fun notifyMessage(message: String) {
-        _uiState.update { it.copy(snackbarMessage = message) }
-    }
+    fun notifyMessage(message: String) = _uiState.update { it.copy(snackbarMessage = message) }
 
     fun setMeasurementUnit(unit: MeasurementUnit) {
         appPreferences.measurementUnit = unit
@@ -449,19 +456,7 @@ class TrailViewModel(application: Application) : AndroidViewModel(application) {
     fun refreshHealthConnectStatus() = rideController.refreshHealthConnectStatus()
     fun onHealthConnectPermissionsResult(granted: Set<String>) {
         refreshHealthConnectStatus()
-        val hasWrite = granted.containsAll(HealthConnectSyncManager.CORE_PERMISSIONS)
-        val hasRead = granted.any { it in HealthConnectSyncManager.CORE_READ_PERMISSIONS }
-        val message = when {
-            hasWrite && hasRead ->
-                "Health Connect connected! Rides can sync out and read HR & metrics from Fitbit and watches."
-            hasWrite ->
-                "Health Connect write access granted. Grant read access anytime to import HR & watch data."
-            hasRead ->
-                "Health Connect read access granted for heart rate and connected device metrics."
-            else ->
-                "Health Connect permissions were not granted."
-        }
-        _uiState.update { it.copy(snackbarMessage = message) }
+        healthRideController.onPermissionsResult(granted)
     }
 
     fun setAutoSyncToHealthConnect(enabled: Boolean) {

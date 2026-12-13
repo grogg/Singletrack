@@ -42,6 +42,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.data.health.ConnectedHealthSnapshot
 import com.example.domain.model.ActiveRideMetrics
 import com.example.domain.model.BleConnectionStatus
 import com.example.domain.model.BleSensorUiState
@@ -70,11 +71,30 @@ fun LiveRideCockpitScreen(
     gpxNavigation: GpxNavigationState = GpxNavigationState(),
     voiceCuesEnabled: Boolean = true,
     onToggleVoiceCues: (Boolean) -> Unit = {},
-    healthConnectHrReady: Boolean = false
+    healthConnectHrReady: Boolean = false,
+    connectedHealthSnapshot: ConnectedHealthSnapshot = ConnectedHealthSnapshot()
 ) {
     BackHandler(onBack = onClose)
 
-    val liveHr = activeRide.currentHeartRateBpm ?: bleSensorState.liveHeartRateBpm
+    val isBleHrConnected = bleSensorState.hrConnectionStatus == BleConnectionStatus.CONNECTED &&
+        bleSensorState.liveHeartRateBpm != null
+    val hasActiveRideBleHr = activeRide.currentHeartRateBpm != null &&
+        bleSensorState.hrConnectionStatus == BleConnectionStatus.CONNECTED
+    val connectedHealthHr = if (healthConnectHrReady) {
+        connectedHealthSnapshot.latestHeartRateBpm
+    } else {
+        null
+    }
+    val liveHr = when {
+        isBleHrConnected -> activeRide.currentHeartRateBpm ?: bleSensorState.liveHeartRateBpm
+        activeRide.currentHeartRateBpm != null -> activeRide.currentHeartRateBpm
+        bleSensorState.liveHeartRateBpm != null -> bleSensorState.liveHeartRateBpm
+        else -> connectedHealthHr
+    }
+    val isHealthConnectLiveHr = healthConnectHrReady &&
+        !isBleHrConnected &&
+        !hasActiveRideBleHr &&
+        liveHr != null
     val liveCadence = activeRide.currentCadenceRpm ?: bleSensorState.liveCadenceRpm
     val isBleSpeedActive = bleSensorState.connectionStatus == BleConnectionStatus.CONNECTED &&
         bleSensorState.hasWheelCapability
@@ -164,11 +184,27 @@ fun LiveRideCockpitScreen(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
+                    val healthSourceName = activeRide.hrSensorSourceLabel
+                        ?: connectedHealthSnapshot.latestHeartRateSource
+                        ?: connectedHealthSnapshot.connectedSources.firstOrNull()
+                    val hrLabel = when {
+                        isBleHrConnected || hasActiveRideBleHr -> "Heart Rate (BLE)"
+                        isHealthConnectLiveHr -> "Heart Rate (HC)"
+                        else -> "Heart Rate"
+                    }
                     val hrSubtitle = when {
-                        activeRide.avgHeartRateBpm != null || activeRide.maxHeartRateBpm != null ->
-                            "Avg ${activeRide.avgHeartRateBpm ?: "--"} • Max ${activeRide.maxHeartRateBpm ?: "--"}"
+                        activeRide.avgHeartRateBpm != null || activeRide.maxHeartRateBpm != null -> {
+                            val stats = "Avg ${activeRide.avgHeartRateBpm ?: "--"} • Max ${activeRide.maxHeartRateBpm ?: "--"}"
+                            if (isHealthConnectLiveHr && !healthSourceName.isNullOrBlank()) {
+                                "$stats • $healthSourceName"
+                            } else {
+                                stats
+                            }
+                        }
                         bleSensorState.hrConnectionStatus == BleConnectionStatus.CONNECTED ->
                             bleSensorState.pairedHrSensor?.name ?: "HR connected"
+                        isHealthConnectLiveHr ->
+                            healthSourceName?.let { "Live • $it" } ?: "Live • Health Connect"
                         bleSensorState.pairedHrSensor != null ->
                             "HR disconnected • Tap to manage"
                         healthConnectHrReady ->
@@ -178,7 +214,7 @@ fun LiveRideCockpitScreen(
                     CockpitMetricCard(
                         icon = Icons.Filled.Favorite,
                         iconTint = TerracottaBright,
-                        label = "Heart Rate",
+                        label = hrLabel,
                         value = liveHr?.let { "$it bpm" } ?: "-- bpm",
                         subtitle = hrSubtitle,
                         onClick = if (bleSensorState.pairedHrSensor == null ||

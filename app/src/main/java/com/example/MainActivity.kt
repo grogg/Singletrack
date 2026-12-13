@@ -415,6 +415,7 @@ fun SingletrackApp(
                 voiceCuesEnabled = state.voiceCuesEnabled,
                 onToggleVoiceCues = viewModel::setVoiceCuesEnabled,
                 healthConnectHrReady = state.useHealthConnectData && state.healthConnectStatus.hasHeartRateRead,
+                connectedHealthSnapshot = state.connectedHealthSnapshot,
                 modifier = Modifier.fillMaxSize()
             )
         }
