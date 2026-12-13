@@ -55,7 +55,11 @@ fun RideDetailScreen(
     modifier: Modifier = Modifier,
     topInset: Dp = 0.dp,
     bottomInset: Dp = 0.dp,
-    onSetRideArchived: (RecordedRide, Boolean) -> Unit = { _, _ -> }
+    onSetRideArchived: (RecordedRide, Boolean) -> Unit = { _, _ -> },
+    isEnrichingHealthData: Boolean = false,
+    isHealthConnectAvailable: Boolean = false,
+    hasHealthReadPermission: Boolean = false,
+    onPullHealthData: (RecordedRide) -> Unit = {}
 ) {
     if (showBackNavigation) {
         BackHandler(onBack = onBack)
@@ -208,7 +212,11 @@ fun RideDetailScreen(
                 onSyncHealthConnect = onSyncHealthConnect,
                 onSetRideArchived = onSetRideArchived,
                 onDeleteRide = onDeleteRide,
-                onBack = onBack
+                onBack = onBack,
+                isEnrichingHealthData = isEnrichingHealthData,
+                isHealthConnectAvailable = isHealthConnectAvailable,
+                hasHealthReadPermission = hasHealthReadPermission,
+                onPullHealthData = onPullHealthData
             )
 
             Spacer(modifier = Modifier.height(20.dp))

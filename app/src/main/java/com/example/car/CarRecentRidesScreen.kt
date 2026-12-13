@@ -22,6 +22,7 @@ import com.example.domain.model.MeasurementUnit
 import com.example.domain.model.RecordedRide
 import com.example.domain.model.RideRecordingStatus
 import com.example.ui.components.FormatUtils
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -62,7 +63,13 @@ class CarRecentRidesScreen(
         loadJob = screenScope.launch {
             activeSnapshot = dataSource.activeRideSnapshot()
                 ?.takeIf { it.status != RideRecordingStatus.IDLE }
-            rides = runCatching { dataSource.loadRecentRides() }.getOrDefault(emptyList())
+            rides = try {
+                dataSource.loadRecentRides()
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Exception) {
+                emptyList()
+            }
             isLoading = false
             invalidate()
         }

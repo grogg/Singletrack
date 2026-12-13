@@ -120,6 +120,7 @@ fun SingletrackApp(
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 viewModel.syncLocationPermission()
+                viewModel.refreshHealthConnectStatus()
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -338,6 +339,13 @@ fun SingletrackApp(
                     pendingStartGpxNavAfterPermission = true
                     requestLocationPermission()
                 }
+            },
+            onPullHealthDataOrConnect = { target ->
+                if (viewModel.uiState.value.healthConnectStatus.readPermissionsGranted) {
+                    viewModel.pullHealthDataForRide(target)
+                } else {
+                    launchHcPermissions()
+                }
             }
         )
     }
@@ -406,6 +414,7 @@ fun SingletrackApp(
                 gpxNavigation = state.gpxNavigation,
                 voiceCuesEnabled = state.voiceCuesEnabled,
                 onToggleVoiceCues = viewModel::setVoiceCuesEnabled,
+                healthConnectHrReady = state.useHealthConnectData && state.healthConnectStatus.hasHeartRateRead,
                 modifier = Modifier.fillMaxSize()
             )
         }

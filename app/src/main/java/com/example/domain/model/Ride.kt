@@ -35,7 +35,11 @@ data class RecordedRide(
     val avgHeartRateBpm: Int? = null,
     val maxHeartRateBpm: Int? = null,
     val hrSensorName: String? = null,
-    val isArchived: Boolean = false
+    val isArchived: Boolean = false,
+    val activeCaloriesKcal: Int? = null,
+    val avgPowerWatts: Int? = null,
+    val maxPowerWatts: Int? = null,
+    val healthDataSourceLabel: String? = null
 )
 
 enum class RideRecordingStatus {

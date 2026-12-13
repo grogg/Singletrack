@@ -15,6 +15,7 @@ import com.example.R
 import com.example.car.CarTemplateHelpers.setCompatHeader
 import com.example.domain.model.OfflineRegion
 import com.example.ui.components.FormatUtils
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -52,7 +53,13 @@ class CarOfflineRegionsScreen(
             invalidate()
         }
         loadJob = screenScope.launch {
-            regions = runCatching { dataSource.loadOfflineRegions() }.getOrDefault(emptyList())
+            regions = try {
+                dataSource.loadOfflineRegions()
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Exception) {
+                emptyList()
+            }
             isLoading = false
             invalidate()
         }

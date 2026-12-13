@@ -228,6 +228,9 @@ internal fun RecordedRideCard(
                 if (ride.avgHeartRateBpm != null) {
                     RideMetricCell("Avg HR", "${ride.avgHeartRateBpm} bpm")
                 }
+                if (ride.activeCaloriesKcal != null) {
+                    RideMetricCell("Calories", "${ride.activeCaloriesKcal} kcal")
+                }
             }
 
             Row(
@@ -250,6 +253,7 @@ internal fun RecordedRideCard(
             }
 
             if (ride.syncedToHealthConnect) {
+                val isImported = ride.id.startsWith("hc_") && !ride.healthDataSourceLabel.isNullOrBlank()
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -261,7 +265,11 @@ internal fun RecordedRideCard(
                         modifier = Modifier.size(18.dp)
                     )
                     Text(
-                        text = "Synced to Health Connect (Google Fit)",
+                        text = if (isImported) {
+                            "Imported from ${ride.healthDataSourceLabel}"
+                        } else {
+                            "Synced to Health Connect (Google Fit)"
+                        },
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.primary
                     )

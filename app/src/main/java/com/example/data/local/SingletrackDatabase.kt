@@ -9,7 +9,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
 
 @Database(
     entities = [OfflineRegionEntity::class, CachedTrailEntity::class, RideEntity::class],
-    version = 8,
+    version = 9,
     exportSchema = false
 )
 abstract class SingletrackDatabase : RoomDatabase() {
@@ -107,6 +107,15 @@ abstract class SingletrackDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_8_9 = object : Migration(8, 9) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE recorded_rides ADD COLUMN activeCaloriesKcal INTEGER")
+                db.execSQL("ALTER TABLE recorded_rides ADD COLUMN avgPowerWatts INTEGER")
+                db.execSQL("ALTER TABLE recorded_rides ADD COLUMN maxPowerWatts INTEGER")
+                db.execSQL("ALTER TABLE recorded_rides ADD COLUMN healthDataSourceLabel TEXT")
+            }
+        }
+
         fun getInstance(context: Context): SingletrackDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -121,7 +130,8 @@ abstract class SingletrackDatabase : RoomDatabase() {
                         MIGRATION_4_5,
                         MIGRATION_5_6,
                         MIGRATION_6_7,
-                        MIGRATION_7_8
+                        MIGRATION_7_8,
+                        MIGRATION_8_9
                     )
                     .build()
                     .also { INSTANCE = it }

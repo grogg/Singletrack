@@ -5,12 +5,17 @@ import android.content.Intent
 import androidx.core.net.toUri
 import androidx.health.connect.client.HealthConnectClient
 import androidx.health.connect.client.permission.HealthPermission
+import androidx.health.connect.client.records.ActiveCaloriesBurnedRecord
 import androidx.health.connect.client.records.DistanceRecord
+import androidx.health.connect.client.records.ElevationGainedRecord
 import androidx.health.connect.client.records.ExerciseRoute
 import androidx.health.connect.client.records.ExerciseSessionRecord
 import androidx.health.connect.client.records.HeartRateRecord
+import androidx.health.connect.client.records.PowerRecord
 import androidx.health.connect.client.records.Record
+import androidx.health.connect.client.records.RestingHeartRateRecord
 import androidx.health.connect.client.records.SpeedRecord
+import androidx.health.connect.client.records.StepsRecord
 import androidx.health.connect.client.records.metadata.Device
 import androidx.health.connect.client.records.metadata.Metadata
 import androidx.health.connect.client.units.Length
@@ -23,21 +28,12 @@ import java.time.Instant
 import java.time.ZoneId
 import java.util.Locale
 
-enum class HealthConnectAvailability {
-    AVAILABLE,
-    UPDATE_REQUIRED,
-    UNAVAILABLE
-}
-
-data class HealthConnectStatus(
-    val availability: HealthConnectAvailability,
-    val permissionsGranted: Boolean
-)
-
 class HealthConnectSyncManager(private val context: Context) {
 
+    private val reader = HealthConnectReader(context)
+
     companion object {
-        val REQUIRED_PERMISSIONS: Set<String> = setOf(
+        val WRITE_PERMISSIONS: Set<String> = setOf(
             HealthPermission.getWritePermission(ExerciseSessionRecord::class),
             HealthPermission.PERMISSION_WRITE_EXERCISE_ROUTE,
             HealthPermission.getWritePermission(DistanceRecord::class),
@@ -45,9 +41,28 @@ class HealthConnectSyncManager(private val context: Context) {
             HealthPermission.getWritePermission(HeartRateRecord::class)
         )
 
+        val READ_PERMISSIONS: Set<String> = setOf(
+            HealthPermission.getReadPermission(HeartRateRecord::class),
+            HealthPermission.getReadPermission(RestingHeartRateRecord::class),
+            HealthPermission.getReadPermission(ExerciseSessionRecord::class),
+            HealthPermission.getReadPermission(DistanceRecord::class),
+            HealthPermission.getReadPermission(SpeedRecord::class),
+            HealthPermission.getReadPermission(ElevationGainedRecord::class),
+            HealthPermission.getReadPermission(ActiveCaloriesBurnedRecord::class),
+            HealthPermission.getReadPermission(PowerRecord::class),
+            HealthPermission.getReadPermission(StepsRecord::class)
+        )
+
+        val REQUIRED_PERMISSIONS: Set<String> = WRITE_PERMISSIONS + READ_PERMISSIONS
+
         val CORE_PERMISSIONS: Set<String> = setOf(
             HealthPermission.getWritePermission(ExerciseSessionRecord::class),
             HealthPermission.getWritePermission(DistanceRecord::class)
+        )
+
+        val CORE_READ_PERMISSIONS: Set<String> = setOf(
+            HealthPermission.getReadPermission(HeartRateRecord::class),
+            HealthPermission.getReadPermission(ExerciseSessionRecord::class)
         )
     }
 
@@ -75,18 +90,71 @@ class HealthConnectSyncManager(private val context: Context) {
         }
         val client = getClientOrNull()
             ?: return@withContext HealthConnectStatus(availability, permissionsGranted = false)
-        val granted = try {
-            client.permissionController.getGrantedPermissions()
-        } catch (ce: CancellationException) {
-            throw ce
-        } catch (_: Exception) {
-            emptySet()
-        }
+        val granted = getGrantedPermissionsSafe(client)
+        val hasHrRead = granted.contains(HealthPermission.getReadPermission(HeartRateRecord::class))
+        val hasExerciseRead = granted.contains(HealthPermission.getReadPermission(ExerciseSessionRecord::class))
         HealthConnectStatus(
             availability = availability,
-            permissionsGranted = granted.containsAll(CORE_PERMISSIONS)
+            permissionsGranted = granted.containsAll(CORE_PERMISSIONS),
+            readPermissionsGranted = hasHrRead || hasExerciseRead,
+            hasHeartRateRead = hasHrRead,
+            hasExerciseRead = hasExerciseRead
         )
     }
+
+    suspend fun readConnectedSnapshot(): Result<ConnectedHealthSnapshot> = withContext(Dispatchers.IO) {
+        val client = getClientOrNull()
+            ?: return@withContext Result.failure(IllegalStateException("Health Connect is unavailable."))
+        try {
+            val granted = getGrantedPermissionsSafe(client)
+            Result.success(reader.readConnectedSnapshot(client, granted))
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun readLatestHeartRateSample(sinceMillis: Long): HealthHeartRatePoint? =
+        withContext(Dispatchers.IO) {
+            val client = getClientOrNull() ?: return@withContext null
+            try {
+                val granted = getGrantedPermissionsSafe(client)
+                reader.readLatestHeartRateSample(client, granted, sinceMillis)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Exception) {
+                null
+            }
+        }
+
+    suspend fun enrichRideWithConnectedData(ride: RecordedRide): Result<RecordedRide> =
+        withContext(Dispatchers.IO) {
+            val client = getClientOrNull()
+                ?: return@withContext Result.failure(IllegalStateException("Health Connect is unavailable."))
+            try {
+                val granted = getGrantedPermissionsSafe(client)
+                Result.success(reader.enrichRide(client, granted, ride))
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                Result.failure(e)
+            }
+        }
+
+    suspend fun readExternalCyclingSessions(daysBack: Long = 14L): Result<List<ExternalHealthRideSummary>> =
+        withContext(Dispatchers.IO) {
+            val client = getClientOrNull()
+                ?: return@withContext Result.failure(IllegalStateException("Health Connect is unavailable."))
+            try {
+                val granted = getGrantedPermissionsSafe(client)
+                Result.success(reader.readExternalCyclingSessions(client, granted, daysBack))
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                Result.failure(e)
+            }
+        }
 
     suspend fun syncRide(ride: RecordedRide): Result<String?> = withContext(Dispatchers.IO) {
         val client = getClientOrNull()
@@ -95,7 +163,7 @@ class HealthConnectSyncManager(private val context: Context) {
             )
 
         try {
-            val granted = client.permissionController.getGrantedPermissions()
+            val granted = getGrantedPermissionsSafe(client)
             if (!granted.contains(HealthPermission.getWritePermission(ExerciseSessionRecord::class))) {
                 return@withContext Result.failure(
                     SecurityException("Health Connect exercise permission is not granted.")
@@ -251,6 +319,16 @@ class HealthConnectSyncManager(private val context: Context) {
             throw ce
         } catch (e: Exception) {
             Result.failure(e)
+        }
+    }
+
+    private suspend fun getGrantedPermissionsSafe(client: HealthConnectClient): Set<String> {
+        return try {
+            client.permissionController.getGrantedPermissions()
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Exception) {
+            emptySet()
         }
     }
 

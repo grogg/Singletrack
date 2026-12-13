@@ -23,6 +23,7 @@ import androidx.compose.material.icons.filled.Route
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.Unarchive
+import androidx.compose.material.icons.filled.Watch
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -97,6 +98,17 @@ internal fun RideDetailHeroHeader(ride: RecordedRide) {
                 )
             }
 
+            ride.healthDataSourceLabel?.takeIf { it.isNotBlank() }?.let { sourceLabel ->
+                RideMetadataPill(
+                    icon = Icons.Filled.Watch,
+                    text = "Source: $sourceLabel",
+                    containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f),
+                    iconTint = MaterialTheme.colorScheme.secondary,
+                    contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                    modifier = Modifier.testTag("ride_detail_health_source_pill")
+                )
+            }
+
             if (ride.isArchived) {
                 RideMetadataPill(
                     icon = Icons.Filled.Archive,
@@ -168,6 +180,13 @@ internal fun RideDetailStatsGrid(
             ride.avgHeartRateBpm?.let { hr ->
                 val peak = ride.maxHeartRateBpm?.let { " (max $it)" } ?: ""
                 add("Avg Heart Rate" to "$hr bpm$peak")
+            }
+            ride.activeCaloriesKcal?.let { kcal ->
+                add("Active Calories" to "$kcal kcal")
+            }
+            ride.avgPowerWatts?.let { watts ->
+                val peak = ride.maxPowerWatts?.let { " (max $it W)" } ?: ""
+                add("Avg Power" to "$watts W$peak")
             }
             add("GPS Trackpoints" to "${maxOf(ride.samples.size, ride.routePoints.size)} pts")
         }.chunked(2)
@@ -305,7 +324,11 @@ internal fun RideDetailExportSyncActions(
     onSyncHealthConnect: (RecordedRide) -> Unit,
     onSetRideArchived: (RecordedRide, Boolean) -> Unit,
     onDeleteRide: (String) -> Unit,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    isEnrichingHealthData: Boolean = false,
+    isHealthConnectAvailable: Boolean = false,
+    hasHealthReadPermission: Boolean = false,
+    onPullHealthData: (RecordedRide) -> Unit = {}
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
         Card(
@@ -363,6 +386,7 @@ internal fun RideDetailExportSyncActions(
         }
 
         if (ride.syncedToHealthConnect) {
+            val isImported = ride.id.startsWith("hc_") && !ride.healthDataSourceLabel.isNullOrBlank()
             Surface(
                 shape = RoundedCornerShape(14.dp),
                 color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
@@ -379,7 +403,11 @@ internal fun RideDetailExportSyncActions(
                         tint = MaterialTheme.colorScheme.primary
                     )
                     Text(
-                        text = "Synced to Health Connect (Google Fit)",
+                        text = if (isImported) {
+                            "Imported from ${ride.healthDataSourceLabel}"
+                        } else {
+                            "Synced to Health Connect (Google Fit)"
+                        },
                         style = MaterialTheme.typography.titleSmall,
                         color = MaterialTheme.colorScheme.onPrimaryContainer
                     )
@@ -404,6 +432,33 @@ internal fun RideDetailExportSyncActions(
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(
                     if (canSyncHealthConnect) "Sync to Google Fit" else "Connect Health Connect & Sync"
+                )
+            }
+        }
+
+        if (isHealthConnectAvailable) {
+            OutlinedButton(
+                onClick = { onPullHealthData(ride) },
+                enabled = !isEnrichingHealthData,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("pull_health_data_button")
+            ) {
+                if (isEnrichingHealthData) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(16.dp),
+                        strokeWidth = 2.dp
+                    )
+                } else {
+                    Icon(Icons.Filled.Watch, contentDescription = null)
+                }
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    when {
+                        isEnrichingHealthData -> "Importing Device Health Data…"
+                        hasHealthReadPermission -> "Pull HR & Device Health Data"
+                        else -> "Connect Fitbit / Watch Health Data"
+                    }
                 )
             }
         }

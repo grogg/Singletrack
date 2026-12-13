@@ -69,7 +69,8 @@ fun LiveRideCockpitScreen(
     modifier: Modifier = Modifier,
     gpxNavigation: GpxNavigationState = GpxNavigationState(),
     voiceCuesEnabled: Boolean = true,
-    onToggleVoiceCues: (Boolean) -> Unit = {}
+    onToggleVoiceCues: (Boolean) -> Unit = {},
+    healthConnectHrReady: Boolean = false
 ) {
     BackHandler(onBack = onClose)
 
@@ -170,6 +171,8 @@ fun LiveRideCockpitScreen(
                             bleSensorState.pairedHrSensor?.name ?: "HR connected"
                         bleSensorState.pairedHrSensor != null ->
                             "HR disconnected • Tap to manage"
+                        healthConnectHrReady ->
+                            "Health Connect ready (Fitbit / Watch)"
                         else -> "No HR paired • Tap to pair"
                     }
                     CockpitMetricCard(

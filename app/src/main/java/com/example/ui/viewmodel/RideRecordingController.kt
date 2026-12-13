@@ -21,6 +21,7 @@ import com.example.domain.model.GpxNavigationState
 import com.example.domain.model.RecordedRide
 import com.example.domain.model.RideRecordingStatus
 import com.example.domain.model.Trail
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -45,7 +46,10 @@ internal class RideRecordingController(
     private val voiceCueSpeaker: VoiceCueSpeaker,
     private val onConnectPairedSensors: () -> Unit,
     private val onSyncGpxGpsLoop: () -> Unit,
-    private val onGpxTransitionDuringRide: (GpxNavigationState, GpxNavigationState) -> Unit
+    private val onGpxTransitionDuringRide: (GpxNavigationState, GpxNavigationState) -> Unit,
+    private val onSyncHealthHrPolling: (RideRecordingStatus) -> Unit = {},
+    private val onEnrichSavedRide: suspend (RecordedRide) -> RecordedRide = { it },
+    private val onHealthConnectStatusUpdated: () -> Unit = {}
 ) {
     private var rideTimerJob: Job? = null
     private var rideGpsJob: Job? = null
@@ -99,12 +103,14 @@ internal class RideRecordingController(
         }
         launchRideLoops()
         onSyncGpxGpsLoop()
+        onSyncHealthHrPolling(RideRecordingStatus.RECORDING)
         syncRecordingNotification()
     }
 
     fun pauseRide() {
         rideTimerJob?.cancel()
         rideGpsJob?.cancel()
+        onSyncHealthHrPolling(RideRecordingStatus.PAUSED)
         uiState.update { state ->
             state.copy(
                 activeRide = state.activeRide.copy(
@@ -121,32 +127,24 @@ internal class RideRecordingController(
 
     fun resumeRide() {
         if (uiState.value.activeRide.status != RideRecordingStatus.PAUSED) return
-        uiState.update { state ->
-            state.copy(
-                activeRide = state.activeRide.copy(status = RideRecordingStatus.RECORDING)
-            )
-        }
+        uiState.update { it.copy(activeRide = it.activeRide.copy(status = RideRecordingStatus.RECORDING)) }
         launchRideLoops()
         onSyncGpxGpsLoop()
+        onSyncHealthHrPolling(RideRecordingStatus.RECORDING)
         syncRecordingNotification()
     }
 
     fun discardRide() {
         rideTimerJob?.cancel()
         rideGpsJob?.cancel()
+        onSyncHealthHrPolling(RideRecordingStatus.IDLE)
         rideAccumulator.reset()
         hasExplicitTrailName = false
         lastTrailMatchPointCount = 0
         voiceCueAlertEngine.resetRideMilestones()
-        if (!uiState.value.gpxNavigation.isNavigating) {
-            voiceCueSpeaker.stop()
-        }
+        if (!uiState.value.gpxNavigation.isNavigating) voiceCueSpeaker.stop()
         uiState.update {
-            it.copy(
-                activeRide = ActiveRideMetrics(),
-                isRecordingScreenOpen = false,
-                snackbarMessage = "Ride discarded"
-            )
+            it.copy(activeRide = ActiveRideMetrics(), isRecordingScreenOpen = false, snackbarMessage = "Ride discarded")
         }
         onSyncGpxGpsLoop()
         RideRecordingService.stopNotification(application)
@@ -162,28 +160,18 @@ internal class RideRecordingController(
 
         rideTimerJob?.cancel()
         rideGpsJob?.cancel()
+        onSyncHealthHrPolling(RideRecordingStatus.IDLE)
         voiceCueAlertEngine.resetRideMilestones()
-        if (!uiState.value.gpxNavigation.isNavigating) {
-            voiceCueSpeaker.stop()
-        }
+        if (!uiState.value.gpxNavigation.isNavigating) voiceCueSpeaker.stop()
 
         val baseRide = rideAccumulator.finishAndBuildRecordedRide(current)
-
-        uiState.update {
-            it.copy(
-                activeRide = ActiveRideMetrics(),
-                isRecordingScreenOpen = false
-            )
-        }
+        uiState.update { it.copy(activeRide = ActiveRideMetrics(), isRecordingScreenOpen = false) }
         onSyncGpxGpsLoop()
         RideRecordingService.stopNotification(application)
 
         scope.launch {
-            val resolvedRide = resolveRideTrailMetadata(
-                ride = baseRide,
-                hadExplicitTrailName = explicitTrail,
-                activeTrails = uiState.value.trails
-            )
+            val trailResolved = resolveRideTrailMetadata(baseRide, explicitTrail, uiState.value.trails)
+            val resolvedRide = onEnrichSavedRide(trailResolved)
             rideRepository.saveRide(resolvedRide)
             val state = uiState.value
             val willAutoHealthConnect = state.autoSyncToHealthConnect && state.healthConnectStatus.permissionsGranted
@@ -225,6 +213,7 @@ internal class RideRecordingController(
         scope.launch {
             val status = healthConnectSyncManager.getStatus()
             uiState.update { it.copy(healthConnectStatus = status) }
+            onHealthConnectStatusUpdated()
         }
     }
 
@@ -281,11 +270,12 @@ internal class RideRecordingController(
 
     fun saveRideGpxToUri(uri: Uri, ride: RecordedRide) {
         scope.launch {
-            runCatching {
+            try {
                 withContext(Dispatchers.IO) { GpxExporter.writeGpxToUri(application, uri, ride) }
-            }.onSuccess {
                 uiState.update { it.copy(snackbarMessage = "Saved ${GpxExporter.buildSuggestedFileName(ride)}") }
-            }.onFailure { err ->
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (err: Exception) {
                 val detail = err.localizedMessage ?: "Write error"
                 uiState.update { it.copy(snackbarMessage = "Failed to save GPX: $detail") }
             }
@@ -294,15 +284,19 @@ internal class RideRecordingController(
 
     fun shareRideGpx(ride: RecordedRide, onChooserReady: (Intent) -> Unit) {
         scope.launch {
-            runCatching {
+            val intent = try {
                 withContext(Dispatchers.IO) { GpxExporter.buildShareGpxIntent(application, ride) }
-            }.onSuccess { intent ->
-                runCatching { onChooserReady(intent) }.onFailure { err ->
-                    val detail = err.localizedMessage ?: "No compatible app"
-                    uiState.update { it.copy(snackbarMessage = "Could not share GPX: $detail") }
-                }
-            }.onFailure { err ->
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (err: Exception) {
                 val detail = err.localizedMessage ?: "Export error"
+                uiState.update { it.copy(snackbarMessage = "Could not share GPX: $detail") }
+                return@launch
+            }
+            try {
+                onChooserReady(intent)
+            } catch (err: Exception) {
+                val detail = err.localizedMessage ?: "No compatible app"
                 uiState.update { it.copy(snackbarMessage = "Could not share GPX: $detail") }
             }
         }
@@ -323,6 +317,16 @@ internal class RideRecordingController(
 
     fun processBleHrReading(reading: HrSensorReading) {
         if (uiState.value.activeRide.status != RideRecordingStatus.RECORDING) return
+        uiState.update { state ->
+            val current = state.activeRide
+            if (current.status != RideRecordingStatus.RECORDING) return@update state
+            state.copy(activeRide = rideAccumulator.applyHrReading(current, reading))
+        }
+    }
+
+    fun applyHealthHrReading(reading: HrSensorReading) {
+        if (uiState.value.activeRide.status != RideRecordingStatus.RECORDING) return
+        if (bleSensorManager.getLatestFreshHeartRate() != null) return
         uiState.update { state ->
             val current = state.activeRide
             if (current.status != RideRecordingStatus.RECORDING) return@update state

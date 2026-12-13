@@ -111,8 +111,8 @@ internal fun SettingsAboutSection() {
             title = "3. Optional User-Initiated Sharing & Device Sync",
             items = listOf(
                 labeledLine(
-                    "Health Connect / Google Fit: ",
-                    "If you explicitly grant Health Connect permissions and sync a ride (or keep Auto-sync enabled), ride sessions, routes, distance, speed, and heart rate are written to Android Health Connect on your device so apps you connect (such as Google Fit) can read them."
+                    "Health Connect / Connected Devices: ",
+                    "If you explicitly grant Health Connect permissions, Singletrack can sync recorded rides out and read heart rate, resting HR, calories, cadence, power, steps, and workouts from connected devices (such as Fitbit or Wear OS) strictly on-device."
                 ),
                 labeledLine(
                     "GPX Export, Trail Share & Directions: ",

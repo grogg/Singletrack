@@ -22,11 +22,15 @@ internal class PlaceGeocoderHelper(
         val trimmed = query.trim()
         if (trimmed.isEmpty()) return Result.success(emptyList())
 
-        val offlineMatches = runCatching {
+        val offlineMatches = try {
             offlineTrailDao.getAllRegionsOnce()
                 .filter { it.name.contains(trimmed, ignoreCase = true) }
                 .map { LocationPlace(name = "${it.name} (Offline)", lat = it.centerLat, lon = it.centerLon) }
-        }.getOrElse { emptyList() }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Exception) {
+            emptyList()
+        }
 
         parseCoordinateQuery(trimmed)?.let { coordPlace ->
             val combined = deduplicatePlaces(listOf(coordPlace) + offlineMatches).take(MAX_PLACE_RESULTS)

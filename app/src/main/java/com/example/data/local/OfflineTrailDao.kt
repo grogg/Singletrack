@@ -75,6 +75,9 @@ interface OfflineTrailDao {
     @Query("UPDATE recorded_rides SET isArchived = :archived WHERE id = :rideId")
     suspend fun setRideArchived(rideId: String, archived: Boolean)
 
+    @Query("SELECT id FROM recorded_rides")
+    suspend fun getAllRideIds(): List<String>
+
     @Query("DELETE FROM recorded_rides WHERE id = :rideId")
     suspend fun deleteRideById(rideId: String)
 }

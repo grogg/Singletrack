@@ -58,6 +58,12 @@ class AppPreferences(context: Context) {
             prefs.edit { putBoolean(KEY_AUTO_SYNC_HEALTH_CONNECT, value) }
         }
 
+    var useHealthConnectData: Boolean
+        get() = prefs.getBoolean(KEY_USE_HEALTH_CONNECT_DATA, true)
+        set(value) {
+            prefs.edit { putBoolean(KEY_USE_HEALTH_CONNECT_DATA, value) }
+        }
+
     private companion object {
         const val PREFS_NAME = "singletrack_prefs"
         const val KEY_MEASUREMENT_UNIT = "measurement_unit"
@@ -67,5 +73,6 @@ class AppPreferences(context: Context) {
         const val KEY_VOICE_CUES_ENABLED = "voice_cues_enabled"
         const val KEY_GPX_FULL_VOICE_NAVIGATION = "gpx_full_voice_navigation"
         const val KEY_AUTO_SYNC_HEALTH_CONNECT = "auto_sync_health_connect"
+        const val KEY_USE_HEALTH_CONNECT_DATA = "use_health_connect_data"
     }
 }

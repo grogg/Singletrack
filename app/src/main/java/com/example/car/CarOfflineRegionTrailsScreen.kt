@@ -16,6 +16,7 @@ import androidx.lifecycle.LifecycleOwner
 import com.example.R
 import com.example.car.CarTemplateHelpers.setCompatHeader
 import com.example.domain.model.OfflineRegion
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -56,9 +57,11 @@ class CarOfflineRegionTrailsScreen(
             invalidate()
         }
         loadJob = screenScope.launch {
-            val result = runCatching {
+            val result = try {
                 dataSource.loadOfflineRegionTrails(region)
-            }.getOrElse { err ->
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (err: Exception) {
                 CarTrailFeed.Error(
                     err.localizedMessage?.takeIf { it.isNotBlank() }
                         ?: carContext.getString(R.string.car_offline_region_error_message)

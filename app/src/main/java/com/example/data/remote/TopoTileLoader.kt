@@ -100,7 +100,13 @@ class TopoTileLoader(context: Context) {
     }
 
     suspend fun loadTileAndroidBitmap(z: Int, x: Int, y: Int): Bitmap? {
-        return runCatching { loadTile(z, x, y)?.asAndroidBitmap() }.getOrNull()
+        return try {
+            loadTile(z, x, y)?.asAndroidBitmap()
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Exception) {
+            null
+        }
     }
 
     private fun tileKey(z: Int, x: Int, y: Int): String = "tile_${z}_${x}_${y}"

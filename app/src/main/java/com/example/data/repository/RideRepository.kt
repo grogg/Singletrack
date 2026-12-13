@@ -91,6 +91,10 @@ class RideRepository(
         dao.deleteRideById(rideId)
     }
 
+    suspend fun getAllSavedRideIds(): Set<String> = withContext(Dispatchers.IO) {
+        dao.getAllRideIds().toSet()
+    }
+
     private fun RideEntity.toDomain(): RecordedRide = RecordedRide(
         id = id,
         title = title,
@@ -112,7 +116,11 @@ class RideRepository(
         avgHeartRateBpm = avgHeartRateBpm,
         maxHeartRateBpm = maxHeartRateBpm,
         hrSensorName = hrSensorName,
-        isArchived = isArchived
+        isArchived = isArchived,
+        activeCaloriesKcal = activeCaloriesKcal,
+        avgPowerWatts = avgPowerWatts,
+        maxPowerWatts = maxPowerWatts,
+        healthDataSourceLabel = healthDataSourceLabel
     )
 
     private fun RecordedRide.toEntity(): RideEntity = RideEntity(
@@ -136,6 +144,10 @@ class RideRepository(
         avgHeartRateBpm = avgHeartRateBpm,
         maxHeartRateBpm = maxHeartRateBpm,
         hrSensorName = hrSensorName,
-        isArchived = isArchived
+        isArchived = isArchived,
+        activeCaloriesKcal = activeCaloriesKcal,
+        avgPowerWatts = avgPowerWatts,
+        maxPowerWatts = maxPowerWatts,
+        healthDataSourceLabel = healthDataSourceLabel
     )
 }

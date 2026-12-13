@@ -74,7 +74,7 @@ class PermissionsRationaleActivity : ComponentActivity() {
                             )
                             Spacer(modifier = Modifier.height(16.dp))
                             Text(
-                                text = "Health Connect & Google Fit Sync",
+                                text = "Health Connect & Connected Devices",
                                 style = MaterialTheme.typography.headlineMedium
                             )
                             Spacer(modifier = Modifier.height(12.dp))
@@ -85,12 +85,12 @@ class PermissionsRationaleActivity : ComponentActivity() {
                             ) {
                                 Column(modifier = Modifier.padding(16.dp)) {
                                     Text(
-                                        text = "Singletrack MTB requests permission to write your recorded mountain biking sessions, GPS routes, distance, speed, and heart rate to Health Connect.",
+                                        text = "Singletrack MTB requests Health Connect permissions to write your recorded mountain biking sessions and to read heart rate, resting heart rate, cadence, power, calories, elevation, steps, and workouts from connected devices such as Fitbit and Wear OS watches.",
                                         style = MaterialTheme.typography.bodyLarge
                                     )
                                     Spacer(modifier = Modifier.height(8.dp))
                                     Text(
-                                        text = "This allows Google Fit and other connected fitness apps on your device to display your rides automatically. Singletrack MTB never sells or shares your health data externally.",
+                                        text = "Connected-device telemetry enriches your ride charts and lets you import rides recorded on your watch or Fitbit while keeping your data private on your device. Singletrack MTB never sells or shares your health data externally.",
                                         style = MaterialTheme.typography.bodyMedium,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )

@@ -1,6 +1,8 @@
 package com.example.ui.viewmodel
 
 import androidx.compose.runtime.Immutable
+import com.example.data.health.ConnectedHealthSnapshot
+import com.example.data.health.ExternalHealthRideSummary
 import com.example.data.health.HealthConnectAvailability
 import com.example.data.health.HealthConnectStatus
 import com.example.domain.model.ActiveRideMetrics
@@ -84,6 +86,14 @@ data class MainUiState(
     ),
     val autoSyncToHealthConnect: Boolean = true,
     val syncingRideId: String? = null,
+    val useHealthConnectData: Boolean = true,
+    val connectedHealthSnapshot: ConnectedHealthSnapshot = ConnectedHealthSnapshot(),
+    val isLoadingHealthData: Boolean = false,
+    val enrichingRideId: String? = null,
+    val showHealthConnectWorkoutsDialog: Boolean = false,
+    val externalHealthSessions: List<ExternalHealthRideSummary> = emptyList(),
+    val isLoadingExternalHealthSessions: Boolean = false,
+    val importingHealthSessionId: String? = null,
     val snackbarMessage: String? = null
 )
 

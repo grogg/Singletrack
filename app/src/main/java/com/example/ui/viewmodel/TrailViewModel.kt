@@ -9,6 +9,7 @@ import com.example.data.audio.AndroidVoiceCueSpeaker
 import com.example.data.audio.VoiceCueAlertEngine
 import com.example.data.audio.VoiceCueSpeaker
 import com.example.data.bluetooth.BleCyclingSensorManager
+import com.example.data.health.ExternalHealthRideSummary
 import com.example.data.health.HealthConnectSyncManager
 import com.example.data.local.AppPreferences
 import com.example.data.local.GpxTrackStorage
@@ -58,6 +59,7 @@ class TrailViewModel(application: Application) : AndroidViewModel(application) {
             voiceCuesEnabled = appPreferences.voiceCuesEnabled,
             gpxFullVoiceNavigationEnabled = appPreferences.gpxFullVoiceNavigationEnabled,
             autoSyncToHealthConnect = appPreferences.autoSyncToHealthConnect,
+            useHealthConnectData = appPreferences.useHealthConnectData,
             hasLocationPermission = locationProvider.hasLocationPermission(),
             bleSensorState = bleSensorManager.sensorState.value
         )
@@ -73,6 +75,16 @@ class TrailViewModel(application: Application) : AndroidViewModel(application) {
     )
 
     private val rideController: RideRecordingController
+
+    private val healthRideController = HealthConnectRideController(
+        scope = viewModelScope,
+        uiState = _uiState,
+        healthConnectSyncManager = healthConnectSyncManager,
+        rideRepository = rideRepository,
+        bleSensorManager = bleSensorManager,
+        appPreferences = appPreferences,
+        onApplyLiveHealthHrReading = { reading -> rideController.applyHealthHrReading(reading) }
+    )
 
     private val gpxController = GpxNavigationController(
         application = application,
@@ -101,7 +113,10 @@ class TrailViewModel(application: Application) : AndroidViewModel(application) {
             voiceCueSpeaker = voiceCueSpeaker,
             onConnectPairedSensors = ::connectPairedSensorsIfPermitted,
             onSyncGpxGpsLoop = gpxController::syncGpxNavigationGpsLoop,
-            onGpxTransitionDuringRide = gpxController::maybeSpeakOffRouteAlert
+            onGpxTransitionDuringRide = gpxController::maybeSpeakOffRouteAlert,
+            onSyncHealthHrPolling = healthRideController::syncLiveHrPolling,
+            onEnrichSavedRide = healthRideController::enrichSavedRideIfEnabled,
+            onHealthConnectStatusUpdated = healthRideController::refreshConnectedSnapshot
         )
         observeLocalData()
         observeBleSensors()
@@ -434,21 +449,34 @@ class TrailViewModel(application: Application) : AndroidViewModel(application) {
     fun refreshHealthConnectStatus() = rideController.refreshHealthConnectStatus()
     fun onHealthConnectPermissionsResult(granted: Set<String>) {
         refreshHealthConnectStatus()
-        if (granted.containsAll(HealthConnectSyncManager.CORE_PERMISSIONS)) {
-            _uiState.update {
-                it.copy(snackbarMessage = "Health Connect connected! Rides can now sync with Google Fit.")
-            }
-        } else {
-            _uiState.update {
-                it.copy(snackbarMessage = "Health Connect permissions were not granted.")
-            }
+        val hasWrite = granted.containsAll(HealthConnectSyncManager.CORE_PERMISSIONS)
+        val hasRead = granted.any { it in HealthConnectSyncManager.CORE_READ_PERMISSIONS }
+        val message = when {
+            hasWrite && hasRead ->
+                "Health Connect connected! Rides can sync out and read HR & metrics from Fitbit and watches."
+            hasWrite ->
+                "Health Connect write access granted. Grant read access anytime to import HR & watch data."
+            hasRead ->
+                "Health Connect read access granted for heart rate and connected device metrics."
+            else ->
+                "Health Connect permissions were not granted."
         }
+        _uiState.update { it.copy(snackbarMessage = message) }
     }
 
     fun setAutoSyncToHealthConnect(enabled: Boolean) {
         appPreferences.autoSyncToHealthConnect = enabled
         _uiState.update { it.copy(autoSyncToHealthConnect = enabled) }
     }
+
+    fun setUseHealthConnectData(enabled: Boolean) = healthRideController.setUseHealthConnectData(enabled)
+    fun refreshConnectedHealthSnapshot() = healthRideController.refreshConnectedSnapshot()
+    fun pullHealthDataForRide(ride: RecordedRide) = healthRideController.pullHealthDataForRide(ride)
+    fun openHealthConnectWorkoutsDialog() = healthRideController.openWorkoutsImport()
+    fun closeHealthConnectWorkoutsDialog() = healthRideController.closeWorkoutsImport()
+    fun loadExternalHealthSessions() = healthRideController.loadExternalCyclingSessions()
+    fun importExternalHealthSession(summary: ExternalHealthRideSummary) =
+        healthRideController.importExternalCyclingSession(summary)
 
     fun syncRideToHealthConnect(ride: RecordedRide) = rideController.syncRideToHealthConnect(ride)
     fun setRideArchived(ride: RecordedRide, archived: Boolean) = rideController.setRideArchived(ride, archived)
@@ -462,6 +490,7 @@ class TrailViewModel(application: Application) : AndroidViewModel(application) {
     override fun onCleared() {
         discoveryController.clear()
         gpxController.clear()
+        healthRideController.clear()
         rideController.clear()
         voiceCueSpeaker.release()
         bleSensorManager.release()

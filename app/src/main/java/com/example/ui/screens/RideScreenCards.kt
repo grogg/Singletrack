@@ -63,7 +63,8 @@ internal fun LiveRideRecorderCard(
     onPauseRide: () -> Unit,
     onResumeRide: () -> Unit,
     onFinishRide: () -> Unit,
-    onDiscardRide: () -> Unit
+    onDiscardRide: () -> Unit,
+    healthConnectHrReady: Boolean = false
 ) {
     Card(
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -127,6 +128,7 @@ internal fun LiveRideRecorderCard(
 
             BleSensorsStatusBanner(
                 bleSensorState = bleSensorState,
+                healthConnectHrReady = healthConnectHrReady,
                 onOpenSettings = onOpenSettings
             )
 
@@ -204,7 +206,8 @@ internal fun LiveRideRecorderCard(
                 }
                 if (activeRide.currentHeartRateBpm != null ||
                     bleSensorState.pairedHrSensor != null ||
-                    bleSensorState.liveHeartRateBpm != null
+                    bleSensorState.liveHeartRateBpm != null ||
+                    healthConnectHrReady
                 ) {
                     val hrVal = activeRide.currentHeartRateBpm
                         ?: bleSensorState.liveHeartRateBpm
@@ -318,11 +321,12 @@ internal fun LiveRideRecorderCard(
 @Composable
 private fun BleSensorsStatusBanner(
     bleSensorState: BleSensorUiState,
+    healthConnectHrReady: Boolean,
     onOpenSettings: () -> Unit
 ) {
     val cscConnected = bleSensorState.connectionStatus == BleConnectionStatus.CONNECTED
     val hrConnected = bleSensorState.hrConnectionStatus == BleConnectionStatus.CONNECTED
-    val anyConnected = cscConnected || hrConnected
+    val anyConnected = cscConnected || hrConnected || healthConnectHrReady
     val anyPaired = bleSensorState.pairedSensor != null || bleSensorState.pairedHrSensor != null
 
     fun BleConnectionStatus.shortLabel(): String = when (this) {
@@ -373,6 +377,9 @@ private fun BleSensorsStatusBanner(
                     }
                     bleSensorState.pairedHrSensor?.let { hr ->
                         add("HR: ${hr.name} (${bleSensorState.hrConnectionStatus.shortLabel()})")
+                    }
+                    if (bleSensorState.pairedHrSensor == null && healthConnectHrReady) {
+                        add("HR: Health Connect ready")
                     }
                 }
                 val sensorLabel = if (sensorParts.isEmpty()) {

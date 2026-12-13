@@ -23,6 +23,7 @@ import androidx.compose.runtime.Stable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.example.data.health.HealthConnectAvailability
 import com.example.domain.model.OfflineRegion
 import com.example.domain.model.RecordedRide
 import com.example.domain.model.Trail
@@ -54,7 +55,8 @@ internal class SingletrackAppActions(
     val onSaveRideGpxFile: (RecordedRide) -> Unit,
     val onSetRideArchived: (RecordedRide, Boolean) -> Unit,
     val onSelectGpxFile: () -> Unit,
-    val onStartGpxNavigation: () -> Unit
+    val onStartGpxNavigation: () -> Unit,
+    val onPullHealthDataOrConnect: (RecordedRide) -> Unit = {}
 )
 
 @Composable
@@ -250,6 +252,8 @@ internal fun RideMainPane(
         archivedRideCount = state.archivedRides.size,
         onArchiveRide = { ride -> actions.onSetRideArchived(ride, true) },
         onOpenArchivedRides = viewModel::openArchivedRides,
+        useHealthConnectData = state.useHealthConnectData,
+        onOpenHealthConnectImport = viewModel::openHealthConnectWorkoutsDialog,
         modifier = modifier,
         topInset = topInset,
         bottomInset = bottomInset
@@ -311,6 +315,10 @@ internal fun RideDetailPane(
         onSyncHealthConnect = actions.onSyncRideOrConnect,
         onDeleteRide = viewModel::deleteRide,
         onSetRideArchived = actions.onSetRideArchived,
+        isEnrichingHealthData = state.enrichingRideId == ride.id,
+        isHealthConnectAvailable = state.healthConnectStatus.availability == HealthConnectAvailability.AVAILABLE,
+        hasHealthReadPermission = state.healthConnectStatus.readPermissionsGranted,
+        onPullHealthData = actions.onPullHealthDataOrConnect,
         modifier = modifier,
         topInset = paneTopInset,
         bottomInset = bottomInset
