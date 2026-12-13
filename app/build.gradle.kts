@@ -12,8 +12,8 @@ android {
     applicationId = "com.joshuaglenlee.singletrackmtb"
     minSdk = 26
     targetSdk = 37
-    versionCode = 13
-    versionName = "11.1.1"
+    versionCode = 14
+    versionName = "14.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
