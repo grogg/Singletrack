@@ -242,11 +242,11 @@ class TrailViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun connectPairedSensorsIfPermitted() {
         if (!bleSensorManager.hasRequiredPermissions()) return
-        if (bleSensorManager.sensorState.value.pairedSensor != null) {
-            bleSensorManager.connectPairedSensor()
-        }
+        if (bleSensorManager.sensorState.value.pairedSensor != null) bleSensorManager.connectPairedSensor()
         if (bleSensorManager.sensorState.value.pairedHrSensor != null) {
             bleSensorManager.connectPairedHrSensor()
+        } else {
+            bleSensorManager.probeConnectedWearableHr()
         }
     }
 
@@ -283,6 +283,7 @@ class TrailViewModel(application: Application) : AndroidViewModel(application) {
                 isArchivedRidesOpen = if (open) false else it.isArchivedRidesOpen
             )
         }
+        if (open) connectPairedSensorsIfPermitted()
         healthRideController.syncLiveHrPolling(forceRestart = open)
     }
 

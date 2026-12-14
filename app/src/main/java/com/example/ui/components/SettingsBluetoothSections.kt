@@ -280,10 +280,21 @@ internal fun BluetoothHeartRateSection(
         }
 
         Text(
-            text = "Pair a Bluetooth LE heart rate chest strap or armband (0x180D) to record live BPM, average/max heart rate, and per-sample GPX & Health Connect telemetry.",
+            text = "Pair a BLE heart rate strap/armband or Fitbit Air (turn on 'Share heart rate' in Google Health / Fitbit) for live 1 Hz BPM, since Health Connect only updates when Fitbit syncs batches.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
+
+        if (bleSensorState.pairedHrSensor == null &&
+            bleSensorState.connectedWearableNeedsHrBroadcast &&
+            !bleSensorState.connectedWearableName.isNullOrBlank()
+        ) {
+            Text(
+                text = "${bleSensorState.connectedWearableName} is connected to your phone, but live BLE HR (0x180D) is off. Enable 'Share heart rate' in Google Health / Fitbit, then tap Scan.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.primary
+            )
+        }
 
         bleSensorState.pairedHrSensor?.let { pairedHr ->
             Surface(
@@ -417,22 +428,15 @@ private fun BleStatusBadge(status: BleConnectionStatus) {
         BleConnectionStatus.DISCONNECTED -> "Disconnected"
         BleConnectionStatus.ERROR -> "Error"
     }
+    val connected = status == BleConnectionStatus.CONNECTED
     Surface(
         shape = RoundedCornerShape(50),
-        color = if (status == BleConnectionStatus.CONNECTED) {
-            MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
-        } else {
-            MaterialTheme.colorScheme.surfaceVariant
-        }
+        color = if (connected) MaterialTheme.colorScheme.primary.copy(alpha = 0.16f) else MaterialTheme.colorScheme.surfaceVariant
     ) {
         Text(
             text = label,
             style = MaterialTheme.typography.labelSmall,
-            color = if (status == BleConnectionStatus.CONNECTED) {
-                MaterialTheme.colorScheme.primary
-            } else {
-                MaterialTheme.colorScheme.onSurfaceVariant
-            },
+            color = if (connected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
         )
     }
@@ -446,11 +450,13 @@ private fun DiscoveredSensorsList(
     onPair: (DiscoveredBleSensor) -> Unit
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text(
-            text = header,
-            style = MaterialTheme.typography.labelLarge
-        )
+        Text(text = header, style = MaterialTheme.typography.labelLarge)
         sensors.forEach { sensor ->
+            val signalLabel = when (sensor.rssi) {
+                0 -> "Connected on phone"
+                -1 -> "Paired on phone"
+                else -> "${sensor.rssi} dBm"
+            }
             Surface(
                 shape = RoundedCornerShape(12.dp),
                 color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
@@ -464,12 +470,9 @@ private fun DiscoveredSensorsList(
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
+                        Text(text = sensor.name, style = MaterialTheme.typography.titleSmall)
                         Text(
-                            text = sensor.name,
-                            style = MaterialTheme.typography.titleSmall
-                        )
-                        Text(
-                            text = "${sensor.address} • ${sensor.rssi} dBm",
+                            text = "${sensor.address} • $signalLabel",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -478,9 +481,7 @@ private fun DiscoveredSensorsList(
                     Button(
                         onClick = { onPair(sensor) },
                         modifier = Modifier.testTag("$tagPrefix${sensor.address}")
-                    ) {
-                        Text("Pair")
-                    }
+                    ) { Text("Pair") }
                 }
             }
         }

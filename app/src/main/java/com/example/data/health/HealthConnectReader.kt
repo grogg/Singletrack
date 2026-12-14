@@ -42,7 +42,7 @@ internal class HealthConnectReader(context: Context) {
                 recordType = HeartRateRecord::class,
                 filter = TimeRangeFilter.between(now.minus(24, ChronoUnit.HOURS), queryEnd),
                 ascendingOrder = false,
-                maxRecords = 200
+                maxRecords = 500
             )
             var newestSample: HeartRateRecord.Sample? = null
             var newestSource: String? = null
@@ -154,7 +154,7 @@ internal class HealthConnectReader(context: Context) {
             recordType = HeartRateRecord::class,
             filter = TimeRangeFilter.between(start, end),
             ascendingOrder = false,
-            maxRecords = 250
+            maxRecords = 500
         )
         var best: HealthHeartRatePoint? = null
         for (record in records) {

@@ -129,5 +129,7 @@ data class BleSensorUiState(
     val isScanningHr: Boolean = false,
     val discoveredHrSensors: List<DiscoveredBleSensor> = emptyList(),
     val liveHeartRateBpm: Int? = null,
-    val hrStatusMessage: String? = null
+    val hrStatusMessage: String? = null,
+    val connectedWearableName: String? = null,
+    val connectedWearableNeedsHrBroadcast: Boolean = false
 )

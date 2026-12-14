@@ -105,6 +105,9 @@ internal class HealthConnectRideController(
         lastPolledStatus = status
         if (liveHrPollingJob?.isActive == true && !forceRestart && !statusChanged) return
 
+        if (forceRestart) {
+            refreshConnectedSnapshot()
+        }
         liveHrPollingJob?.cancel()
         liveHrPollingJob = scope.launch {
             while (isActive) {

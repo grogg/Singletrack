@@ -5,6 +5,7 @@ import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothGatt
 import android.bluetooth.BluetoothGattCallback
 import android.bluetooth.BluetoothGattCharacteristic
+import android.bluetooth.BluetoothManager
 import android.bluetooth.BluetoothProfile
 import android.bluetooth.le.BluetoothLeScanner
 import android.bluetooth.le.ScanCallback
@@ -31,6 +32,7 @@ internal class BleGattSessionBridge(
     private val context: Context,
     private val scope: CoroutineScope,
     private val sensorState: MutableStateFlow<BleSensorUiState>,
+    private val bluetoothManagerProvider: () -> BluetoothManager?,
     private val adapterProvider: () -> BluetoothAdapter?,
     private val hasRequiredPermissions: () -> Boolean,
     private val refreshCapabilities: () -> Unit,
@@ -65,6 +67,12 @@ internal class BleGattSessionBridge(
         activeScanCallback = callback
         activeScanKind = kind
 
+        val preseededHr = if (kind == BleSensorKind.HR) {
+            BleGattSupport.collectKnownBleHrCandidates(context, bluetoothManagerProvider(), adapterProvider())
+        } else {
+            emptyList()
+        }
+
         sensorState.update { current ->
             when (kind) {
                 BleSensorKind.CSC -> current.copy(
@@ -76,13 +84,21 @@ internal class BleGattSessionBridge(
                 BleSensorKind.HR -> current.copy(
                     isScanning = false,
                     isScanningHr = true,
-                    discoveredHrSensors = emptyList(),
-                    hrStatusMessage = scanningMessage
+                    discoveredHrSensors = preseededHr,
+                    hrStatusMessage = if (preseededHr.isNotEmpty()) {
+                        "Found ${preseededHr.size} paired/connected device(s). Scanning…"
+                    } else {
+                        scanningMessage
+                    }
                 )
             }
         }
 
-        val filters = listOf(ScanFilter.Builder().setServiceUuid(ParcelUuid(serviceUuid)).build())
+        val filters = if (kind == BleSensorKind.CSC) {
+            listOf(ScanFilter.Builder().setServiceUuid(ParcelUuid(serviceUuid)).build())
+        } else {
+            emptyList()
+        }
         val settings = ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY).build()
         try {
             scanner.startScan(filters, settings, callback)
@@ -244,8 +260,16 @@ internal class BleGattSessionBridge(
             val device = result.device ?: return
             val address = device.address ?: return
             val fallbackPrefix = if (kind == BleSensorKind.CSC) "Cycling Sensor" else "HR Monitor"
+            val resolvedName = BleGattSupport.resolveScanDeviceName(context, result, device, address, fallbackPrefix)
+            if (kind == BleSensorKind.HR) {
+                val hasHrUuid = result.scanRecord?.serviceUuids
+                    ?.any { it.uuid == BleCyclingSensorManager.HR_SERVICE_UUID } == true
+                if (!hasHrUuid && !BleGattSupport.isHeartRateCandidateName(resolvedName)) {
+                    return
+                }
+            }
             val candidate = DiscoveredBleSensor(
-                name = BleGattSupport.resolveScanDeviceName(context, result, device, address, fallbackPrefix),
+                name = resolvedName,
                 address = address,
                 rssi = result.rssi
             )

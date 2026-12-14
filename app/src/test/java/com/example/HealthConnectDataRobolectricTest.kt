@@ -486,7 +486,49 @@ class HealthConnectDataRobolectricTest {
         composeRule.onNodeWithTag("cockpit_hr_card").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithText("Heart Rate (HC)").assertIsDisplayed()
         composeRule.onNodeWithText("-- bpm").assertIsDisplayed()
-        composeRule.onNodeWithText("Last: 148 bpm (20m ago) • Fitbit (Fitbit Air)").assertIsDisplayed()
+        composeRule.onNodeWithText("Last: 148 bpm (20m ago) • Fitbit (Fitbit Air) • Tap to pair live BLE HR")
+            .assertIsDisplayed()
+    }
+
+    @Test
+    fun `full screen recording cockpit shows Share Heart Rate hint when connected wearable lacks BLE HR service`() {
+        composeRule.setContent {
+            SingletrackTheme {
+                LiveRideCockpitScreen(
+                    activeRide = ActiveRideMetrics(),
+                    measurementUnit = MeasurementUnit.IMPERIAL,
+                    bleSensorState = BleSensorUiState(
+                        connectedWearableName = "Fitbit Air",
+                        connectedWearableNeedsHrBroadcast = true
+                    ),
+                    hasLocationPermission = true,
+                    onClose = {},
+                    onOpenSettings = {},
+                    onRequestLocationPermission = {},
+                    onStartRide = {},
+                    onPauseRide = {},
+                    onResumeRide = {},
+                    onFinishRide = {},
+                    onDiscardRide = {},
+                    healthConnectHrReady = true,
+                    connectedHealthSnapshot = ConnectedHealthSnapshot(
+                        latestHeartRateBpm = 73,
+                        latestHeartRateTimeMillis = System.currentTimeMillis() - 16 * 60 * 60_000L,
+                        latestHeartRateSource = "Fitbit (Fitbit Air)",
+                        connectedSources = listOf("Fitbit (Fitbit Air)")
+                    )
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("cockpit_hr_card").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("-- bpm").assertIsDisplayed()
+        composeRule.onNodeWithText(
+            "Fitbit Air: turn on Share Heart Rate in Fitbit/Google Health (HC: 16h ago)"
+        ).assertIsDisplayed()
+        assertTrue(com.example.data.bluetooth.BleGattSupport.isHeartRateCandidateName("Google Fitbit Air"))
+        assertFalse(com.example.data.bluetooth.BleGattSupport.isHeartRateCandidateName("Living Room TV"))
     }
 
     @Test
