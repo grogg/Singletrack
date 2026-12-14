@@ -7,9 +7,8 @@ import android.bluetooth.le.ScanResult
 import android.bluetooth.le.ScanSettings
 import android.content.Context
 import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
+import java.util.concurrent.atomic.AtomicReference
 
 internal object BleHrFallbackScanner {
 
@@ -26,8 +25,8 @@ internal object BleHrFallbackScanner {
         }
         val scanner = adapter.bluetoothLeScanner ?: return null
         val exactMatchDeferred = CompletableDeferred<ScanResult?>()
-        var namedFallback: ScanResult? = null
-        var uuidFallback: ScanResult? = null
+        val namedFallback = AtomicReference<ScanResult?>(null)
+        val uuidFallback = AtomicReference<ScanResult?>(null)
 
         val callback = object : ScanCallback() {
             override fun onScanResult(callbackType: Int, result: ScanResult) {
@@ -49,14 +48,12 @@ internal object BleHrFallbackScanner {
                     exactMatchDeferred.complete(result)
                     return
                 }
-                if (nameMatches && namedFallback == null) {
-                    namedFallback = result
+                if (nameMatches) {
+                    namedFallback.compareAndSet(null, result)
                 }
                 val advertisedBlank = result.scanRecord?.deviceName.isNullOrBlank()
-                if (hasHrUuid && uuidFallback == null &&
-                    (advertisedBlank || BleGattSupport.isHeartRateCandidateName(resolvedName))
-                ) {
-                    uuidFallback = result
+                if (hasHrUuid && (advertisedBlank || BleGattSupport.isHeartRateCandidateName(resolvedName))) {
+                    uuidFallback.compareAndSet(null, result)
                 }
             }
 
@@ -76,18 +73,17 @@ internal object BleHrFallbackScanner {
             }.getOrDefault(false)
             if (!started) return null
 
-            val matched = withTimeoutOrNull(timeoutMs) {
-                val fallbackTimer = kotlinx.coroutines.CoroutineScope(kotlin.coroutines.coroutineContext).launch {
-                    delay(SECONDARY_FALLBACK_WAIT_MS)
-                    (uuidFallback ?: namedFallback)?.let { exactMatchDeferred.complete(it) }
-                }
-                try {
-                    exactMatchDeferred.await()
-                } finally {
-                    fallbackTimer.cancel()
-                }
+            val fastMatch = withTimeoutOrNull(SECONDARY_FALLBACK_WAIT_MS) { exactMatchDeferred.await() }
+            if (fastMatch != null || exactMatchDeferred.isCompleted) {
+                return fastMatch ?: uuidFallback.get() ?: namedFallback.get()
             }
-            matched ?: uuidFallback ?: namedFallback
+            uuidFallback.get()
+                ?: namedFallback.get()
+                ?: withTimeoutOrNull((timeoutMs - SECONDARY_FALLBACK_WAIT_MS).coerceAtLeast(0L)) {
+                    exactMatchDeferred.await()
+                }
+                ?: uuidFallback.get()
+                ?: namedFallback.get()
         } finally {
             if (BleGattSupport.hasScanPermission(context)) {
                 runCatching { scanner.stopScan(callback) }

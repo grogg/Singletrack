@@ -32,7 +32,7 @@ internal class BleGattSessionBridge(
     onStopChannel: (BleSensorKind) -> Unit,
     private val onPrepareChannelConnect: (BleSensorKind) -> Unit,
     private val onStartWatchdog: (BleSensorKind) -> Unit,
-    private val onChannelDisconnected: (BleSensorKind, Int, Int, String) -> Unit,
+    private val onChannelDisconnected: (BleSensorKind, Int, String) -> Unit,
     onPacketReceived: (BleSensorKind, UUID, ByteArray) -> Unit,
     private val onPairedAddressResolved: (BleSensorKind, String, String) -> Unit = { _, _, _ -> },
     private val lastExternalGattClosedAtProvider: () -> Long = { 0L }
@@ -213,7 +213,7 @@ internal class BleGattSessionBridge(
         }
 
         if (gatt == null) {
-            handleHandshakeFailure(kind, address, name, attempt, allowFallbackScan, 133, BluetoothProfile.STATE_DISCONNECTED, gen)
+            handleHandshakeFailure(kind, address, name, attempt, allowFallbackScan, 133, gen)
             return
         }
 
@@ -259,7 +259,7 @@ internal class BleGattSessionBridge(
             if (getActiveGatt(kind) !== gatt || getChannelStatus(kind) == BleConnectionStatus.CONNECTED) return@launch
             setActiveGatt(kind, null)
             BleGattSupport.disconnectAndClose(context, gatt)
-            handleHandshakeFailure(kind, address, name, attempt, allowFallbackScan, 133, BluetoothProfile.STATE_DISCONNECTED, gen)
+            handleHandshakeFailure(kind, address, name, attempt, allowFallbackScan, 133, gen)
         }
         setConnectTimeoutJob(kind, timeoutJob)
     }
@@ -271,7 +271,6 @@ internal class BleGattSessionBridge(
         attempt: Int,
         allowFallbackScan: Boolean,
         status: Int,
-        newState: Int,
         gen: Int
     ) {
         if (!isCurrentGen(kind, gen)) return
@@ -289,7 +288,7 @@ internal class BleGattSessionBridge(
             return
         }
         val label = if (kind == BleSensorKind.CSC) "Sensor" else "HR sensor"
-        onChannelDisconnected(kind, status, newState, label)
+        onChannelDisconnected(kind, status, label)
     }
 
     @SuppressLint("MissingPermission")

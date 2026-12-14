@@ -29,9 +29,9 @@ internal class BleGattChannelCallbackFactory(
     private val markVerifiedHrAddress: (String) -> Unit,
     private val markChannelConnected: (BleSensorKind, String) -> Unit,
     private val updateConnectionState: (BleSensorKind, BleConnectionStatus, String) -> Unit,
-    private val onHandshakeFailure: (BleSensorKind, String, String, Int, Boolean, Int, Int, Int) -> Unit,
+    private val onHandshakeFailure: (BleSensorKind, String, String, Int, Boolean, Int, Int) -> Unit,
     private val onFallbackHrScan: (String, String, Int) -> Unit,
-    private val onChannelDisconnected: (BleSensorKind, Int, Int, String) -> Unit,
+    private val onChannelDisconnected: (BleSensorKind, Int, String) -> Unit,
     private val onPacketReceived: (BleSensorKind, UUID, ByteArray) -> Unit
 ) {
 
@@ -80,7 +80,7 @@ internal class BleGattChannelCallbackFactory(
                                 if (!started) {
                                     setActiveGatt(kind, null)
                                     BleGattSupport.disconnectAndClose(context, gatt)
-                                    onHandshakeFailure(kind, address, name, attempt, allowFallbackScan, 133, newState, gen)
+                                    onHandshakeFailure(kind, address, name, attempt, allowFallbackScan, 133, gen)
                                 }
                             }
                         }
@@ -91,7 +91,7 @@ internal class BleGattChannelCallbackFactory(
                     if (!started) {
                         setActiveGatt(kind, null)
                         if (BleGattSupport.hasConnectPermission(context)) runCatching { gatt.close() }
-                        onHandshakeFailure(kind, address, name, attempt, allowFallbackScan, 133, newState, gen)
+                        onHandshakeFailure(kind, address, name, attempt, allowFallbackScan, 133, gen)
                     }
                 } else if (newState == BluetoothProfile.STATE_DISCONNECTED || status != BluetoothGatt.GATT_SUCCESS) {
                     cancelConnectTimeout(kind)
@@ -99,9 +99,9 @@ internal class BleGattChannelCallbackFactory(
                     if (active === gatt) setActiveGatt(kind, null)
                     if (BleGattSupport.hasConnectPermission(context)) runCatching { gatt.close() }
                     if (!wasConnected) {
-                        onHandshakeFailure(kind, address, name, attempt, allowFallbackScan, status, newState, gen)
+                        onHandshakeFailure(kind, address, name, attempt, allowFallbackScan, status, gen)
                     } else {
-                        onChannelDisconnected(kind, status, newState, label)
+                        onChannelDisconnected(kind, status, label)
                     }
                 }
             }
@@ -120,7 +120,7 @@ internal class BleGattChannelCallbackFactory(
                 if (status != BluetoothGatt.GATT_SUCCESS) {
                     setActiveGatt(kind, null)
                     BleGattSupport.disconnectAndClose(context, gatt)
-                    onHandshakeFailure(kind, address, name, attempt, allowFallbackScan, status, BluetoothProfile.STATE_DISCONNECTED, gen)
+                    onHandshakeFailure(kind, address, name, attempt, allowFallbackScan, status, gen)
                     return
                 }
 

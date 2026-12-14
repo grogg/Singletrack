@@ -350,8 +350,7 @@ class BleCyclingSensorManager(private val context: Context) {
         }
     }
 
-    @Suppress("UNUSED_PARAMETER")
-    private fun onChannelDisconnected(kind: BleSensorKind, status: Int, newState: Int, label: String) {
+    private fun onChannelDisconnected(kind: BleSensorKind, status: Int, label: String) {
         val targetStatus = if (status != BluetoothGatt.GATT_SUCCESS) BleConnectionStatus.ERROR else BleConnectionStatus.DISCONNECTED
         val message = when {
             status != BluetoothGatt.GATT_SUCCESS && kind == BleSensorKind.HR ->
