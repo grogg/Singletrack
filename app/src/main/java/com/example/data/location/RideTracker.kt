@@ -37,9 +37,9 @@ open class RideTracker(private val context: Context) {
             return@callbackFlow
         }
 
-        val request = LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, 3000L)
-            .setMinUpdateIntervalMillis(1500L)
-            .setMinUpdateDistanceMeters(3f)
+        val request = LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, 2000L)
+            .setMinUpdateIntervalMillis(1000L)
+            .setMinUpdateDistanceMeters(0f)
             .build()
 
         val callback = object : LocationCallback() {

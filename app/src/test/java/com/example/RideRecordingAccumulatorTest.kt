@@ -1,5 +1,7 @@
 package com.example
 
+import com.example.data.bluetooth.CscMeasurementParser
+import com.example.data.bluetooth.CscParserState
 import com.example.data.bluetooth.CscSensorReading
 import com.example.data.bluetooth.HrSensorReading
 import com.example.domain.model.ActiveRideMetrics
@@ -130,5 +132,114 @@ class RideRecordingAccumulatorTest {
         )
         assertNull(nextSaved.sensorName)
         assertNull(nextSaved.hrSensorName)
+    }
+
+    @Test
+    fun `speed resets to zero when rider becomes stationary or updates go stale`() {
+        val acc = RideRecordingAccumulator()
+        var ride = ActiveRideMetrics(
+            status = RideRecordingStatus.RECORDING,
+            startTimeMillis = 1_000L,
+            elapsedSeconds = 1L
+        )
+
+        val movingDelta = acc.recordLocationSample(
+            fallbackLastPoint = null,
+            latitude = 38.57330,
+            longitude = -109.54980,
+            altitudeMeters = 1200.0,
+            gpsSpeedMps = 6.0f,
+            freshWheelSpeedMps = null,
+            freshCadence = null,
+            freshHeartRate = null,
+            usingWheelSensor = false,
+            nowMillis = 2_000L
+        )
+        ride = acc.applyLocationDelta(ride, movingDelta, usingWheelSensor = false, bleLiveSpeedMph = null)
+        assertTrue(ride.currentSpeedMph > 12.0)
+
+        // Stationary GPS update without hasSpeed (null) and zero displacement must drop speed to 0.0
+        val stoppedNoSpeedDelta = acc.recordLocationSample(
+            fallbackLastPoint = ride.points.lastOrNull(),
+            latitude = 38.57330,
+            longitude = -109.54980,
+            altitudeMeters = 1200.0,
+            gpsSpeedMps = null,
+            freshWheelSpeedMps = null,
+            freshCadence = null,
+            freshHeartRate = null,
+            usingWheelSensor = false,
+            nowMillis = 3_000L
+        )
+        ride = acc.applyLocationDelta(ride, stoppedNoSpeedDelta, usingWheelSensor = false, bleLiveSpeedMph = null)
+        assertEquals(0.0, ride.currentSpeedMph, 1e-6)
+
+        // Resume moving, then verify timer tick expires stale speed after > 4.5s without fixes
+        val movingAgain = acc.recordLocationSample(
+            fallbackLastPoint = ride.points.lastOrNull(),
+            latitude = 38.57600,
+            longitude = -109.54980,
+            altitudeMeters = 1200.0,
+            gpsSpeedMps = 5.0f,
+            freshWheelSpeedMps = null,
+            freshCadence = null,
+            freshHeartRate = null,
+            usingWheelSensor = false,
+            nowMillis = 5_000L
+        )
+        ride = acc.applyLocationDelta(ride, movingAgain, usingWheelSensor = false, bleLiveSpeedMph = null)
+        assertTrue(ride.currentSpeedMph > 10.0)
+
+        ride = acc.applyTimerTick(
+            current = ride,
+            nowMillis = 10_000L,
+            hasFreshWheelSensor = false,
+            hasFreshCadenceSensor = false
+        )
+        assertEquals(0.0, ride.currentSpeedMph, 1e-6)
+    }
+
+    @Test
+    fun `csc parser reports zero speed when wheel revolutions stop advancing`() {
+        val prevState = CscParserState(
+            lastWheelRevs = 100L,
+            lastWheelEventTimeTicks = 2048
+        )
+        // Flags=0x01 (wheel present), wheelRevs=100 (unchanged), wheelTime=4096 (advanced)
+        val packet = byteArrayOf(
+            0x01,
+            100, 0, 0, 0,
+            0x00, 0x10
+        )
+        val parsed = CscMeasurementParser.parse(packet, prevState, wheelCircumferenceMm = 2288)
+        assertEquals(0.0, parsed?.speedMps ?: -1.0, 1e-6)
+        assertEquals(0.0, parsed?.incrementalDistanceMeters ?: -1.0, 1e-6)
+    }
+
+    @Test
+    fun `timer tick clears stale health connect hr while preserving ride avg and max`() {
+        val acc = RideRecordingAccumulator()
+        var ride = ActiveRideMetrics(
+            status = RideRecordingStatus.RECORDING,
+            startTimeMillis = 1_000L,
+            elapsedSeconds = 5L
+        )
+        ride = acc.applyHrReading(
+            ride,
+            HrSensorReading("Fitbit (Fitbit Air)", 152, timestampMillis = 10_000L),
+            isExternalHealthConnect = true
+        )
+        assertEquals(152, ride.currentHeartRateBpm)
+
+        ride = acc.applyTimerTick(
+            current = ride,
+            nowMillis = 10_000L + RideRecordingAccumulator.HEALTH_CONNECT_HR_LIVE_TIMEOUT_MS + 1_000L,
+            hasFreshWheelSensor = false,
+            hasFreshCadenceSensor = false,
+            hasFreshBleHeartRate = false
+        )
+        assertNull(ride.currentHeartRateBpm)
+        assertEquals(152, ride.avgHeartRateBpm)
+        assertEquals(152, ride.maxHeartRateBpm)
     }
 }

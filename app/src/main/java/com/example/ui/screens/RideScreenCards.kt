@@ -212,9 +212,17 @@ internal fun LiveRideRecorderCard(
                     bleSensorState.liveHeartRateBpm != null ||
                     healthConnectHrReady
                 ) {
+                    val hcHrFresh = if (healthConnectHrReady) {
+                        connectedHealthSnapshot.latestHeartRateBpm?.takeIf {
+                            val ts = connectedHealthSnapshot.latestHeartRateTimeMillis
+                            ts == null || (System.currentTimeMillis() - ts) <= HC_CARD_HR_MAX_AGE_MS
+                        }
+                    } else {
+                        null
+                    }
                     val hrVal = activeRide.currentHeartRateBpm
                         ?: bleSensorState.liveHeartRateBpm
-                        ?: if (healthConnectHrReady) connectedHealthSnapshot.latestHeartRateBpm else null
+                        ?: hcHrFresh
                     RideMetricCell(
                         label = "Heart Rate",
                         value = hrVal?.let { "$it bpm" } ?: "--"
@@ -424,3 +432,5 @@ internal fun RideMetricCell(label: String, value: String) {
         )
     }
 }
+
+private const val HC_CARD_HR_MAX_AGE_MS = 15 * 60_000L

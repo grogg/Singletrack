@@ -283,7 +283,7 @@ class TrailViewModel(application: Application) : AndroidViewModel(application) {
                 isArchivedRidesOpen = if (open) false else it.isArchivedRidesOpen
             )
         }
-        healthRideController.syncLiveHrPolling()
+        healthRideController.syncLiveHrPolling(forceRestart = open)
     }
 
     fun selectGpxFile(uri: Uri) = gpxController.selectGpxFile(uri)

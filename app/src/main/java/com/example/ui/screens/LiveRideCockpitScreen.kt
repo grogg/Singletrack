@@ -36,6 +36,11 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
@@ -49,8 +54,10 @@ import com.example.domain.model.BleSensorUiState
 import com.example.domain.model.GpxNavigationState
 import com.example.domain.model.GpxRouteStatus
 import com.example.domain.model.MeasurementUnit
+import com.example.domain.model.RideRecordingStatus
 import com.example.ui.components.FormatUtils
 import com.example.ui.theme.TerracottaBright
+import kotlinx.coroutines.delay
 import kotlin.math.roundToInt
 
 @Composable
@@ -76,25 +83,31 @@ fun LiveRideCockpitScreen(
 ) {
     BackHandler(onBack = onClose)
 
-    val isBleHrConnected = bleSensorState.hrConnectionStatus == BleConnectionStatus.CONNECTED &&
-        bleSensorState.liveHeartRateBpm != null
-    val hasActiveRideBleHr = activeRide.currentHeartRateBpm != null &&
-        bleSensorState.hrConnectionStatus == BleConnectionStatus.CONNECTED
-    val connectedHealthHr = if (healthConnectHrReady) {
-        connectedHealthSnapshot.latestHeartRateBpm
-    } else {
-        null
+    var nowMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(
+        activeRide.elapsedSeconds,
+        activeRide.lastHeartRateSampleMillis,
+        connectedHealthSnapshot.lastSyncedMillis,
+        connectedHealthSnapshot.latestHeartRateTimeMillis
+    ) {
+        nowMillis = System.currentTimeMillis()
     }
-    val liveHr = when {
-        isBleHrConnected -> activeRide.currentHeartRateBpm ?: bleSensorState.liveHeartRateBpm
-        activeRide.currentHeartRateBpm != null -> activeRide.currentHeartRateBpm
-        bleSensorState.liveHeartRateBpm != null -> bleSensorState.liveHeartRateBpm
-        else -> connectedHealthHr
+    LaunchedEffect(healthConnectHrReady, connectedHealthSnapshot.latestHeartRateTimeMillis) {
+        if (healthConnectHrReady && connectedHealthSnapshot.latestHeartRateTimeMillis != null) {
+            while (true) {
+                delay(15_000L)
+                nowMillis = System.currentTimeMillis()
+            }
+        }
     }
-    val isHealthConnectLiveHr = healthConnectHrReady &&
-        !isBleHrConnected &&
-        !hasActiveRideBleHr &&
-        liveHr != null
+
+    val hrUi = resolveCockpitHeartRateUi(
+        activeRide = activeRide,
+        bleSensorState = bleSensorState,
+        healthConnectHrReady = healthConnectHrReady,
+        connectedHealthSnapshot = connectedHealthSnapshot,
+        nowMillis = nowMillis
+    )
     val liveCadence = activeRide.currentCadenceRpm ?: bleSensorState.liveCadenceRpm
     val isBleSpeedActive = bleSensorState.connectionStatus == BleConnectionStatus.CONNECTED &&
         bleSensorState.hasWheelCapability
@@ -184,39 +197,12 @@ fun LiveRideCockpitScreen(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    val healthSourceName = activeRide.hrSensorSourceLabel
-                        ?: connectedHealthSnapshot.latestHeartRateSource
-                        ?: connectedHealthSnapshot.connectedSources.firstOrNull()
-                    val hrLabel = when {
-                        isBleHrConnected || hasActiveRideBleHr -> "Heart Rate (BLE)"
-                        isHealthConnectLiveHr -> "Heart Rate (HC)"
-                        else -> "Heart Rate"
-                    }
-                    val hrSubtitle = when {
-                        activeRide.avgHeartRateBpm != null || activeRide.maxHeartRateBpm != null -> {
-                            val stats = "Avg ${activeRide.avgHeartRateBpm ?: "--"} • Max ${activeRide.maxHeartRateBpm ?: "--"}"
-                            if (isHealthConnectLiveHr && !healthSourceName.isNullOrBlank()) {
-                                "$stats • $healthSourceName"
-                            } else {
-                                stats
-                            }
-                        }
-                        bleSensorState.hrConnectionStatus == BleConnectionStatus.CONNECTED ->
-                            bleSensorState.pairedHrSensor?.name ?: "HR connected"
-                        isHealthConnectLiveHr ->
-                            healthSourceName?.let { "Live • $it" } ?: "Live • Health Connect"
-                        bleSensorState.pairedHrSensor != null ->
-                            "HR disconnected • Tap to manage"
-                        healthConnectHrReady ->
-                            "Health Connect ready (Fitbit / Watch)"
-                        else -> "No HR paired • Tap to pair"
-                    }
                     CockpitMetricCard(
                         icon = Icons.Filled.Favorite,
                         iconTint = TerracottaBright,
-                        label = hrLabel,
-                        value = liveHr?.let { "$it bpm" } ?: "-- bpm",
-                        subtitle = hrSubtitle,
+                        label = hrUi.label,
+                        value = hrUi.valueText,
+                        subtitle = hrUi.subtitle,
                         onClick = if (bleSensorState.pairedHrSensor == null ||
                             bleSensorState.hrConnectionStatus != BleConnectionStatus.CONNECTED
                         ) {
@@ -423,3 +409,89 @@ private fun CockpitElevationCard(
         }
     }
 }
+
+internal data class CockpitHeartRateUi(
+    val label: String,
+    val valueText: String,
+    val subtitle: String
+)
+
+internal fun resolveCockpitHeartRateUi(
+    activeRide: ActiveRideMetrics,
+    bleSensorState: BleSensorUiState,
+    healthConnectHrReady: Boolean,
+    connectedHealthSnapshot: ConnectedHealthSnapshot,
+    nowMillis: Long
+): CockpitHeartRateUi {
+    val bleConnected = bleSensorState.hrConnectionStatus == BleConnectionStatus.CONNECTED
+    val avgMax = if (activeRide.avgHeartRateBpm != null || activeRide.maxHeartRateBpm != null) {
+        "Avg ${activeRide.avgHeartRateBpm ?: "--"} • Max ${activeRide.maxHeartRateBpm ?: "--"}"
+    } else null
+
+    if (bleConnected && (bleSensorState.liveHeartRateBpm != null || activeRide.currentHeartRateBpm != null)) {
+        val bleBpm = activeRide.currentHeartRateBpm ?: bleSensorState.liveHeartRateBpm
+        val sub = avgMax ?: bleSensorState.pairedHrSensor?.name ?: "HR connected"
+        return CockpitHeartRateUi("Heart Rate (BLE)", bleBpm?.let { "$it bpm" } ?: "-- bpm", sub)
+    }
+
+    val healthSrc = activeRide.hrSensorSourceLabel
+        ?: connectedHealthSnapshot.latestHeartRateSource
+        ?: connectedHealthSnapshot.connectedSources.firstOrNull()
+    val isRecording = activeRide.status == RideRecordingStatus.RECORDING
+    val rideHr = activeRide.currentHeartRateBpm
+    if (isRecording && rideHr != null) {
+        val ageMs = activeRide.lastHeartRateSampleMillis?.let { (nowMillis - it).coerceAtLeast(0L) }
+        val label = if (healthConnectHrReady) "Heart Rate (HC)" else "Heart Rate"
+        if (ageMs == null || ageMs <= COCKPIT_HR_LIVE_FRESH_MS) {
+            val sub = when {
+                avgMax != null && !healthSrc.isNullOrBlank() -> "$avgMax • $healthSrc"
+                avgMax != null -> avgMax
+                else -> healthSrc?.let { "Live • $it" } ?: "Live • Health Connect"
+            }
+            return CockpitHeartRateUi(label, "$rideHr bpm", sub)
+        }
+        val sub = avgMax?.let { "$it • Waiting sync" } ?: "Waiting sync (last $rideHr bpm ${formatHrAgeShort(ageMs)} ago)"
+        return CockpitHeartRateUi(label, "-- bpm", sub)
+    }
+
+    if (healthConnectHrReady && connectedHealthSnapshot.latestHeartRateBpm != null) {
+        val hcBpm = connectedHealthSnapshot.latestHeartRateBpm
+        val ageMs = connectedHealthSnapshot.latestHeartRateTimeMillis?.let { (nowMillis - it).coerceAtLeast(0L) }
+        val src = healthSrc ?: "Health Connect"
+        return when {
+            ageMs == null || ageMs <= COCKPIT_HR_LIVE_FRESH_MS -> CockpitHeartRateUi(
+                "Heart Rate (HC)", "$hcBpm bpm", avgMax?.let { "$it • $src" } ?: "Live • $src"
+            )
+            !isRecording && ageMs <= COCKPIT_HR_IDLE_MAX_AGE_MS -> CockpitHeartRateUi(
+                "Heart Rate (HC)", "$hcBpm bpm",
+                avgMax?.let { "$it • ${formatHrAgeShort(ageMs)} ago" } ?: "${formatHrAgeShort(ageMs)} ago • $src"
+            )
+            else -> CockpitHeartRateUi(
+                "Heart Rate (HC)", "-- bpm",
+                avgMax?.let { "$it • Waiting sync" } ?: "Last: $hcBpm bpm (${formatHrAgeShort(ageMs)} ago) • $src"
+            )
+        }
+    }
+
+    bleSensorState.liveHeartRateBpm?.let { return CockpitHeartRateUi("Heart Rate", "$it bpm", avgMax ?: "HR sensor") }
+    val emptySub = when {
+        avgMax != null -> avgMax
+        bleConnected -> bleSensorState.pairedHrSensor?.name ?: "HR connected"
+        bleSensorState.pairedHrSensor != null -> "HR disconnected • Tap to manage"
+        healthConnectHrReady -> "Health Connect ready (Fitbit / Watch)"
+        else -> "No HR paired • Tap to pair"
+    }
+    return CockpitHeartRateUi("Heart Rate", "-- bpm", emptySub)
+}
+
+private fun formatHrAgeShort(ageMs: Long): String {
+    val minutes = ageMs / 60_000L
+    return when {
+        ageMs < 60_000L -> "${(ageMs / 1000L).coerceAtLeast(1L)}s"
+        minutes < 60L -> "${minutes}m"
+        else -> "${minutes / 60L}h"
+    }
+}
+
+private const val COCKPIT_HR_LIVE_FRESH_MS = 3 * 60_000L
+private const val COCKPIT_HR_IDLE_MAX_AGE_MS = 15 * 60_000L

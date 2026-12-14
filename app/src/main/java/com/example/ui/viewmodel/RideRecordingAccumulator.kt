@@ -14,7 +14,8 @@ internal data class LocationTelemetryDelta(
     val elevationGainFeet: Double,
     val pointsSnapshot: List<GeoPoint>?,
     val gpsSpeedMps: Float?,
-    val altitudeMeters: Double?
+    val altitudeMeters: Double?,
+    val timestampMillis: Long
 )
 
 internal class RideRecordingAccumulator {
@@ -29,6 +30,9 @@ internal class RideRecordingAccumulator {
     private var usedHrSensorInRide: Boolean = false
     private var lastHealthConnectHrBpm: Int? = null
     private var lastHealthConnectHrMillis: Long = 0L
+    private var lastSpeedUpdateMillis: Long = 0L
+    private var lastCadenceUpdateMillis: Long = 0L
+    private var lastGpsFixMillis: Long = 0L
 
     fun reset() {
         activeRidePoints.clear()
@@ -42,6 +46,15 @@ internal class RideRecordingAccumulator {
         usedHrSensorInRide = false
         lastHealthConnectHrBpm = null
         lastHealthConnectHrMillis = 0L
+        lastSpeedUpdateMillis = 0L
+        lastCadenceUpdateMillis = 0L
+        lastGpsFixMillis = 0L
+    }
+
+    fun onPauseOrResumeResetMotionBaseline() {
+        lastSpeedUpdateMillis = 0L
+        lastCadenceUpdateMillis = 0L
+        lastGpsFixMillis = 0L
     }
 
     fun lastPointOrNull(fallback: GeoPoint?): GeoPoint? =
@@ -67,8 +80,10 @@ internal class RideRecordingAccumulator {
         var nextMaxSpeedMph = current.maxSpeedMph
 
         if (reading.wheelDataPresent && reading.speedMps != null) {
+            lastSpeedUpdateMillis = reading.timestampMillis
             nextDistance += reading.incrementalDistanceMeters / METERS_PER_MILE
-            nextSpeedMph = reading.speedMps * MPS_TO_MPH
+            val rawMph = reading.speedMps * MPS_TO_MPH
+            nextSpeedMph = if (rawMph < STATIONARY_SPEED_THRESHOLD_MPH) 0.0 else rawMph
             if (nextSpeedMph > nextMaxSpeedMph) {
                 nextMaxSpeedMph = nextSpeedMph
             }
@@ -79,6 +94,7 @@ internal class RideRecordingAccumulator {
         var nextMaxCadence = current.maxCadenceRpm
 
         if (reading.crankDataPresent && reading.cadenceRpm != null) {
+            lastCadenceUpdateMillis = reading.timestampMillis
             nextCadence = reading.cadenceRpm
             if (reading.cadenceRpm > 0) {
                 nextAvgCadence = updatedAvgCadence ?: nextAvgCadence
@@ -116,7 +132,41 @@ internal class RideRecordingAccumulator {
             currentHeartRateBpm = reading.heartRateBpm,
             avgHeartRateBpm = nextAvgHr,
             maxHeartRateBpm = nextMaxHr,
-            hrSensorSourceLabel = reading.sensorName
+            hrSensorSourceLabel = reading.sensorName,
+            lastHeartRateSampleMillis = reading.timestampMillis
+        )
+    }
+
+    fun applyTimerTick(
+        current: ActiveRideMetrics,
+        nowMillis: Long,
+        hasFreshWheelSensor: Boolean,
+        hasFreshCadenceSensor: Boolean,
+        hasFreshBleHeartRate: Boolean = false
+    ): ActiveRideMetrics {
+        val speedStale = !hasFreshWheelSensor &&
+            current.currentSpeedMph > 0.0 &&
+            (lastSpeedUpdateMillis == 0L || (nowMillis - lastSpeedUpdateMillis) > SPEED_STALE_TIMEOUT_MS)
+        val cadenceStale = !hasFreshCadenceSensor &&
+            current.currentCadenceRpm != null &&
+            lastCadenceUpdateMillis > 0L &&
+            (nowMillis - lastCadenceUpdateMillis) > SPEED_STALE_TIMEOUT_MS
+        val hrSampleMillis = current.lastHeartRateSampleMillis
+        val hrTimeoutMs = if (lastHealthConnectHrMillis > 0L && hrSampleMillis == lastHealthConnectHrMillis) {
+            HEALTH_CONNECT_HR_LIVE_TIMEOUT_MS
+        } else {
+            BLE_HR_STALE_TIMEOUT_MS
+        }
+        val hrStale = !hasFreshBleHeartRate &&
+            current.currentHeartRateBpm != null &&
+            hrSampleMillis != null &&
+            (nowMillis - hrSampleMillis) > hrTimeoutMs
+
+        return current.copy(
+            elapsedSeconds = current.elapsedSeconds + 1L,
+            currentSpeedMph = if (speedStale) 0.0 else current.currentSpeedMph,
+            currentCadenceRpm = if (cadenceStale) null else current.currentCadenceRpm,
+            currentHeartRateBpm = if (hrStale) null else current.currentHeartRateBpm
         )
     }
 
@@ -147,11 +197,38 @@ internal class RideRecordingAccumulator {
 
         // Filter tiny stationary GPS jitter (< ~10 ft) after the first point
         val shouldAppendPoint = prevPoint == null || segmentMiles >= GPS_JITTER_THRESHOLD_MILES
-        val gpsDistanceIncrement = if (!usingWheelSensor && prevPoint != null && segmentMiles >= GPS_JITTER_THRESHOLD_MILES) {
+        val gpsDistanceIncrement = if (!usingWheelSensor && prevPoint != null && shouldAppendPoint) {
             segmentMiles
         } else {
             0.0
         }
+
+        val resolvedGpsSpeedMps: Float? = when {
+            gpsSpeedMps != null -> {
+                val mph = gpsSpeedMps * MPS_TO_MPH
+                if (mph < STATIONARY_SPEED_THRESHOLD_MPH || (!shouldAppendPoint && mph < JITTER_STATIONARY_CAP_MPH)) {
+                    0f
+                } else {
+                    gpsSpeedMps
+                }
+            }
+            prevPoint != null && !shouldAppendPoint -> 0f
+            prevPoint != null && lastGpsFixMillis in 1L until nowMillis -> {
+                val elapsedSec = (nowMillis - lastGpsFixMillis) / 1000.0
+                if (elapsedSec in 0.5..30.0) {
+                    val derivedMps = (segmentMiles * METERS_PER_MILE) / elapsedSec
+                    if (derivedMps in 0.0..30.0) derivedMps.toFloat() else null
+                } else {
+                    null
+                }
+            }
+            else -> null
+        }
+
+        if (!usingWheelSensor && resolvedGpsSpeedMps != null) {
+            lastSpeedUpdateMillis = nowMillis
+        }
+        lastGpsFixMillis = nowMillis
 
         var elevGainIncrementFeet = 0.0
         if (altitudeMeters != null) {
@@ -173,7 +250,7 @@ internal class RideRecordingAccumulator {
             lat = latitude,
             lon = longitude,
             altitudeMeters = altitudeMeters,
-            speedMps = freshWheelSpeedMps ?: gpsSpeedMps,
+            speedMps = freshWheelSpeedMps ?: resolvedGpsSpeedMps,
             timestampMillis = nowMillis,
             cadenceRpm = freshCadence,
             heartRateBpm = freshHeartRate ?: freshHealthConnectHr(nowMillis)
@@ -191,8 +268,9 @@ internal class RideRecordingAccumulator {
             gpsDistanceMiles = gpsDistanceIncrement,
             elevationGainFeet = elevGainIncrementFeet,
             pointsSnapshot = updatedPointsSnapshot,
-            gpsSpeedMps = gpsSpeedMps,
-            altitudeMeters = altitudeMeters
+            gpsSpeedMps = resolvedGpsSpeedMps,
+            altitudeMeters = altitudeMeters,
+            timestampMillis = nowMillis
         )
     }
 
@@ -203,8 +281,12 @@ internal class RideRecordingAccumulator {
         bleLiveSpeedMph: Double?
     ): ActiveRideMetrics {
         val speedMph = when {
-            usingWheelSensor -> bleLiveSpeedMph ?: current.currentSpeedMph
-            delta.gpsSpeedMps != null -> (delta.gpsSpeedMps * MPS_TO_MPH).coerceAtLeast(0.0)
+            usingWheelSensor -> bleLiveSpeedMph ?: 0.0
+            delta.gpsSpeedMps != null -> {
+                val rawMph = (delta.gpsSpeedMps * MPS_TO_MPH).coerceAtLeast(0.0)
+                if (rawMph < STATIONARY_SPEED_THRESHOLD_MPH) 0.0 else rawMph
+            }
+            lastSpeedUpdateMillis == 0L || (delta.timestampMillis - lastSpeedUpdateMillis) > SPEED_STALE_TIMEOUT_MS -> 0.0
             else -> current.currentSpeedMph
         }
         val currentAltFeet = delta.altitudeMeters?.let { it * METERS_TO_FEET } ?: current.currentAltitudeFeet
@@ -269,5 +351,10 @@ internal class RideRecordingAccumulator {
         const val MPS_TO_MPH = 2.23694
         const val METERS_TO_FEET = 3.28084
         const val HEALTH_CONNECT_HR_FRESH_MS = 60_000L
+        const val HEALTH_CONNECT_HR_LIVE_TIMEOUT_MS = 180_000L
+        const val BLE_HR_STALE_TIMEOUT_MS = 15_000L
+        const val SPEED_STALE_TIMEOUT_MS = 4_500L
+        const val STATIONARY_SPEED_THRESHOLD_MPH = 0.5
+        const val JITTER_STATIONARY_CAP_MPH = 1.2
     }
 }

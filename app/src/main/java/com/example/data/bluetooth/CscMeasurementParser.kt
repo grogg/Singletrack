@@ -63,7 +63,7 @@ object CscMeasurementParser {
                         speedMps = computedSpeed
                         deltaDistanceMeters = meters
                     }
-                } else if (deltaTicks == 0 && deltaRevs == 0L) {
+                } else if (deltaRevs == 0L) {
                     speedMps = 0.0
                 }
             }
@@ -87,7 +87,7 @@ object CscMeasurementParser {
                     if (rpm in 1..240) {
                         cadenceRpm = rpm
                     }
-                } else if (deltaTicks == 0 && deltaCranks == 0) {
+                } else if (deltaCranks == 0) {
                     cadenceRpm = 0
                 }
             }

@@ -68,7 +68,8 @@ data class ActiveRideMetrics(
     val currentHeartRateBpm: Int? = null,
     val avgHeartRateBpm: Int? = null,
     val maxHeartRateBpm: Int? = null,
-    val hrSensorSourceLabel: String? = null
+    val hrSensorSourceLabel: String? = null,
+    val lastHeartRateSampleMillis: Long? = null
 )
 
 enum class WheelCircumferencePreset(

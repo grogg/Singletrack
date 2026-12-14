@@ -30,6 +30,7 @@ internal class HealthConnectReader(context: Context) {
         granted: Set<String>
     ): ConnectedHealthSnapshot = coroutineScope {
         val now = Instant.now()
+        val queryEnd = now.plusSeconds(CLOCK_SKEW_PADDING_SECONDS)
         val startOfDay = ZonedDateTime.now().truncatedTo(ChronoUnit.DAYS).toInstant()
 
         val hrDeferred = async {
@@ -39,7 +40,7 @@ internal class HealthConnectReader(context: Context) {
             val hrRecords = support.readExternalRecords(
                 client = client,
                 recordType = HeartRateRecord::class,
-                filter = TimeRangeFilter.between(now.minus(24, ChronoUnit.HOURS), now),
+                filter = TimeRangeFilter.between(now.minus(24, ChronoUnit.HOURS), queryEnd),
                 ascendingOrder = false,
                 maxRecords = 200
             )
@@ -68,7 +69,7 @@ internal class HealthConnectReader(context: Context) {
             val restingRecords = support.readExternalRecords(
                 client = client,
                 recordType = RestingHeartRateRecord::class,
-                filter = TimeRangeFilter.between(now.minus(7, ChronoUnit.DAYS), now),
+                filter = TimeRangeFilter.between(now.minus(7, ChronoUnit.DAYS), queryEnd),
                 ascendingOrder = false,
                 maxRecords = 30
             )
@@ -143,15 +144,17 @@ internal class HealthConnectReader(context: Context) {
         sinceMillis: Long
     ): HealthHeartRatePoint? {
         if (!granted.contains(HealthPermission.getReadPermission(HeartRateRecord::class))) return null
-        val start = Instant.ofEpochMilli(sinceMillis)
-        val end = Instant.now()
+        val now = Instant.now()
+        val end = now.plusSeconds(CLOCK_SKEW_PADDING_SECONDS)
+        val safeStartMillis = minOf(sinceMillis, now.toEpochMilli() - 60_000L)
+        val start = Instant.ofEpochMilli(safeStartMillis)
         if (!end.isAfter(start)) return null
         val records = support.readExternalRecords(
             client = client,
             recordType = HeartRateRecord::class,
             filter = TimeRangeFilter.between(start, end),
             ascendingOrder = false,
-            maxRecords = 50
+            maxRecords = 250
         )
         var best: HealthHeartRatePoint? = null
         for (record in records) {
@@ -326,5 +329,6 @@ internal class HealthConnectReader(context: Context) {
 
     private companion object {
         const val RIDE_WINDOW_PADDING_MS = 30_000L
+        const val CLOCK_SKEW_PADDING_SECONDS = 120L
     }
 }

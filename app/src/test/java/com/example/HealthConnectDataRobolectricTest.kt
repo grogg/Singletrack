@@ -439,7 +439,7 @@ class HealthConnectDataRobolectricTest {
                     healthConnectHrReady = true,
                     connectedHealthSnapshot = ConnectedHealthSnapshot(
                         latestHeartRateBpm = 148,
-                        latestHeartRateTimeMillis = 1_700_000_000_000L,
+                        latestHeartRateTimeMillis = System.currentTimeMillis() - 15_000L,
                         latestHeartRateSource = "Fitbit (Fitbit Air)",
                         connectedSources = listOf("Fitbit (Fitbit Air)")
                     )
@@ -452,6 +452,83 @@ class HealthConnectDataRobolectricTest {
         composeRule.onNodeWithText("Heart Rate (HC)").assertIsDisplayed()
         composeRule.onNodeWithText("148 bpm").assertIsDisplayed()
         composeRule.onNodeWithText("Live • Fitbit (Fitbit Air)").assertIsDisplayed()
+    }
+
+    @Test
+    fun `full screen recording cockpit hides stale Health Connect HR value and shows last seen age`() {
+        composeRule.setContent {
+            SingletrackTheme {
+                LiveRideCockpitScreen(
+                    activeRide = ActiveRideMetrics(),
+                    measurementUnit = MeasurementUnit.IMPERIAL,
+                    bleSensorState = BleSensorUiState(),
+                    hasLocationPermission = true,
+                    onClose = {},
+                    onOpenSettings = {},
+                    onRequestLocationPermission = {},
+                    onStartRide = {},
+                    onPauseRide = {},
+                    onResumeRide = {},
+                    onFinishRide = {},
+                    onDiscardRide = {},
+                    healthConnectHrReady = true,
+                    connectedHealthSnapshot = ConnectedHealthSnapshot(
+                        latestHeartRateBpm = 148,
+                        latestHeartRateTimeMillis = System.currentTimeMillis() - 20 * 60_000L,
+                        latestHeartRateSource = "Fitbit (Fitbit Air)",
+                        connectedSources = listOf("Fitbit (Fitbit Air)")
+                    )
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("cockpit_hr_card").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("Heart Rate (HC)").assertIsDisplayed()
+        composeRule.onNodeWithText("-- bpm").assertIsDisplayed()
+        composeRule.onNodeWithText("Last: 148 bpm (20m ago) • Fitbit (Fitbit Air)").assertIsDisplayed()
+    }
+
+    @Test
+    fun `full screen recording cockpit shows waiting sync when Health Connect HR stalls during ride`() {
+        val now = System.currentTimeMillis()
+        composeRule.setContent {
+            SingletrackTheme {
+                LiveRideCockpitScreen(
+                    activeRide = ActiveRideMetrics(
+                        status = com.example.domain.model.RideRecordingStatus.RECORDING,
+                        startTimeMillis = now - 6 * 60_000L,
+                        elapsedSeconds = 360L,
+                        avgHeartRateBpm = 144,
+                        maxHeartRateBpm = 156,
+                        hrSensorSourceLabel = "Fitbit (Fitbit Air)",
+                        lastHeartRateSampleMillis = now - 5 * 60_000L
+                    ),
+                    measurementUnit = MeasurementUnit.IMPERIAL,
+                    bleSensorState = BleSensorUiState(),
+                    hasLocationPermission = true,
+                    onClose = {},
+                    onOpenSettings = {},
+                    onRequestLocationPermission = {},
+                    onStartRide = {},
+                    onPauseRide = {},
+                    onResumeRide = {},
+                    onFinishRide = {},
+                    onDiscardRide = {},
+                    healthConnectHrReady = true,
+                    connectedHealthSnapshot = ConnectedHealthSnapshot(
+                        latestHeartRateBpm = 150,
+                        latestHeartRateTimeMillis = now - 5 * 60_000L,
+                        latestHeartRateSource = "Fitbit (Fitbit Air)"
+                    )
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("cockpit_hr_card").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("-- bpm").assertIsDisplayed()
+        composeRule.onNodeWithText("Avg 144 • Max 156 • Waiting sync").assertIsDisplayed()
     }
 
     @Test

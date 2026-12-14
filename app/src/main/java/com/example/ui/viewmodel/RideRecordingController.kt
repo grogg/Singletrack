@@ -110,6 +110,7 @@ internal class RideRecordingController(
     fun pauseRide() {
         rideTimerJob?.cancel()
         rideGpsJob?.cancel()
+        rideAccumulator.onPauseOrResumeResetMotionBaseline()
         onSyncHealthHrPolling(RideRecordingStatus.PAUSED)
         uiState.update { state ->
             state.copy(
@@ -127,6 +128,7 @@ internal class RideRecordingController(
 
     fun resumeRide() {
         if (uiState.value.activeRide.status != RideRecordingStatus.PAUSED) return
+        rideAccumulator.onPauseOrResumeResetMotionBaseline()
         uiState.update { it.copy(activeRide = it.activeRide.copy(status = RideRecordingStatus.RECORDING)) }
         launchRideLoops()
         onSyncGpxGpsLoop()
@@ -361,35 +363,33 @@ internal class RideRecordingController(
         rideTimerJob = scope.launch {
             while (isActive) {
                 delay(1000L)
+                val now = System.currentTimeMillis()
+                val hasFreshWheel = bleSensorManager.hasFreshWheelReading(now)
+                val hasFreshCrank = bleSensorManager.getLatestFreshCadence(now) != null
+                val hasFreshBleHr = bleSensorManager.getLatestFreshHeartRate(now) != null
                 var didTick = false
                 uiState.update { state ->
                     if (state.activeRide.status == RideRecordingStatus.RECORDING) {
                         didTick = true
                         state.copy(
-                            activeRide = state.activeRide.copy(
-                                elapsedSeconds = state.activeRide.elapsedSeconds + 1L
+                            activeRide = rideAccumulator.applyTimerTick(
+                                state.activeRide, now, hasFreshWheel, hasFreshCrank, hasFreshBleHr
                             )
                         )
                     } else {
                         state
                     }
                 }
-                if (didTick) {
-                    syncRecordingNotification()
-                }
+                if (didTick) syncRecordingNotification()
             }
         }
 
         rideGpsJob = scope.launch {
             rideTracker.trackLocationUpdates()
                 .catch { err ->
-                    uiState.update {
-                        it.copy(snackbarMessage = "GPS tracking error: ${err.localizedMessage ?: "Unavailable"}")
-                    }
+                    uiState.update { it.copy(snackbarMessage = "GPS tracking error: ${err.localizedMessage ?: "Unavailable"}") }
                 }
-                .collect { location ->
-                    processNewRideLocation(location)
-                }
+                .collect { location -> processNewRideLocation(location) }
         }
     }
 
@@ -402,9 +402,7 @@ internal class RideRecordingController(
         val freshCadence = bleSensorManager.getLatestFreshCadence(now)
         val freshHeartRate = bleSensorManager.getLatestFreshHeartRate(now)
         val freshWheelSpeedMps = if (usingWheelSensor) {
-            bleSensorManager.sensorState.value.liveSpeedMph?.let {
-                (it / RideRecordingAccumulator.MPS_TO_MPH).toFloat()
-            }
+            bleSensorManager.sensorState.value.liveSpeedMph?.let { (it / RideRecordingAccumulator.MPS_TO_MPH).toFloat() }
         } else {
             null
         }
@@ -439,9 +437,7 @@ internal class RideRecordingController(
                     userLat = location.latitude,
                     userLon = location.longitude,
                     userHeadingDegrees = heading
-                ).also { updated ->
-                    gpxTransition = prevGpxNav to updated
-                }
+                ).also { gpxTransition = prevGpxNav to it }
             } else {
                 prevGpxNav
             }
@@ -468,16 +464,10 @@ internal class RideRecordingController(
             }
 
             updatedRideSnapshot = updatedRide
-
-            state.copy(
-                gpxNavigation = nextGpxNav,
-                activeRide = updatedRide
-            )
+            state.copy(gpxNavigation = nextGpxNav, activeRide = updatedRide)
         }
 
-        if (matchedTrailChanged) {
-            syncRecordingNotification()
-        }
+        if (matchedTrailChanged) syncRecordingNotification()
         updatedRideSnapshot?.let { maybeSpeakDistanceMilestone(it) }
         gpxTransition?.let { (prev, next) -> onGpxTransitionDuringRide(prev, next) }
     }
@@ -491,8 +481,6 @@ internal class RideRecordingController(
             elapsedSeconds = rideMetrics.elapsedSeconds,
             unit = currentState.measurementUnit
         )
-        if (cue != null) {
-            voiceCueSpeaker.speak(cue, interrupt = false)
-        }
+        if (cue != null) voiceCueSpeaker.speak(cue, interrupt = false)
     }
 }
