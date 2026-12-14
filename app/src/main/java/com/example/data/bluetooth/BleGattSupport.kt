@@ -11,6 +11,7 @@ import android.bluetooth.BluetoothGattConnectionSettings
 import android.bluetooth.BluetoothGattDescriptor
 import android.bluetooth.BluetoothManager
 import android.bluetooth.BluetoothProfile
+import android.bluetooth.BluetoothStatusCodes
 import android.bluetooth.le.ScanResult
 import android.content.Context
 import android.content.pm.PackageManager
@@ -36,7 +37,22 @@ data class HrSensorReading(
     val timestampMillis: Long
 )
 
+internal enum class DescriptorWriteDispatch {
+    WRITING,
+    NO_CCCD_NEEDED,
+    BUSY,
+    FAILED
+}
+
 internal object BleGattSupport {
+
+    private const val GATT_AUTH_FAIL = 137
+    private const val GATT_ERROR = 133
+    private const val GATT_STACK_FAILURE = 257
+    private const val GATT_CONN_TIMEOUT = 8
+    private const val GATT_REMOTE_TERMINATED = 19
+    private const val GATT_LOCAL_TERMINATED = 22
+    private const val GATT_FAIL_ESTABLISH = 62
 
     private val WEARABLE_HR_KEYWORDS = listOf(
         "fitbit", "pixel watch", "garmin", "polar", "wahoo", "coros",
@@ -49,11 +65,68 @@ internal object BleGattSupport {
         return WEARABLE_HR_KEYWORDS.any { normalized.contains(it) }
     }
 
+    fun matchesTargetWearableName(candidateName: String?, targetName: String): Boolean {
+        val candidate = candidateName?.trim()?.lowercase(Locale.US).orEmpty()
+        val target = targetName.trim().lowercase(Locale.US)
+        if (candidate.isBlank() || target.isBlank()) return false
+        if (candidate == target) return true
+        return candidate.contains(target) || target.contains(candidate)
+    }
+
+    fun mergeHrDiscoveredSensors(
+        existing: List<DiscoveredBleSensor>,
+        incoming: DiscoveredBleSensor,
+        incomingHasHrUuid: Boolean,
+        verifiedHrAddresses: Set<String>
+    ): List<DiscoveredBleSensor> {
+        if (!incomingHasHrUuid && incoming.address !in verifiedHrAddresses) {
+            val shadowedByVerifiedSameName = existing.any { known ->
+                known.address != incoming.address &&
+                    known.address in verifiedHrAddresses &&
+                    matchesTargetWearableName(known.name, incoming.name)
+            }
+            if (shadowedByVerifiedSameName) {
+                return existing
+            }
+        }
+
+        val filtered = existing.filterNot { candidate ->
+            candidate.address == incoming.address || (
+                incomingHasHrUuid &&
+                    candidate.address !in verifiedHrAddresses &&
+                    (candidate.rssi == 0 || candidate.rssi == -1) &&
+                    matchesTargetWearableName(candidate.name, incoming.name)
+                )
+        }
+
+        return (filtered + incoming).sortedWith(
+            compareByDescending<DiscoveredBleSensor> { it.address in verifiedHrAddresses }
+                .thenByDescending { isHeartRateCandidateName(it.name) }
+                .thenByDescending { it.rssi }
+        )
+    }
+
+    fun shouldRetryGattStatus(status: Int): Boolean {
+        return status == GATT_ERROR ||
+            status == GATT_STACK_FAILURE ||
+            status == GATT_CONN_TIMEOUT ||
+            status == GATT_REMOTE_TERMINATED ||
+            status == GATT_LOCAL_TERMINATED ||
+            status == GATT_FAIL_ESTABLISH
+    }
+
+    fun isAuthRequiredGattStatus(status: Int): Boolean {
+        return status == BluetoothGatt.GATT_INSUFFICIENT_AUTHENTICATION ||
+            status == BluetoothGatt.GATT_INSUFFICIENT_ENCRYPTION ||
+            status == GATT_AUTH_FAIL
+    }
+
     @SuppressLint("MissingPermission")
     fun collectKnownBleHrCandidates(
         context: Context,
         bluetoothManager: BluetoothManager?,
-        adapter: BluetoothAdapter?
+        adapter: BluetoothAdapter?,
+        onDeviceFound: (BluetoothDevice) -> Unit = {}
     ): List<DiscoveredBleSensor> {
         if (adapter == null || !adapter.isEnabled || !hasConnectPermission(context)) return emptyList()
         val byAddress = linkedMapOf<String, DiscoveredBleSensor>()
@@ -61,15 +134,18 @@ internal object BleGattSupport {
             bluetoothManager?.getConnectedDevices(BluetoothProfile.GATT).orEmpty()
         }.getOrDefault(emptyList())
         for (device in gattConnected) {
+            if (device.type == BluetoothDevice.DEVICE_TYPE_CLASSIC) continue
             val address = device.address ?: continue
+            onDeviceFound(device)
             val name = device.name?.takeIf { it.isNotBlank() } ?: continue
             byAddress[address] = DiscoveredBleSensor(name = name, address = address, rssi = 0)
         }
         val bonded = runCatching { adapter.bondedDevices.orEmpty() }.getOrDefault(emptySet())
         for (device in bonded) {
             val address = device.address ?: continue
-            if (byAddress.containsKey(address)) continue
             if (device.type == BluetoothDevice.DEVICE_TYPE_CLASSIC) continue
+            onDeviceFound(device)
+            if (byAddress.containsKey(address)) continue
             val name = device.name?.takeIf { it.isNotBlank() } ?: continue
             if (isHeartRateCandidateName(name) || device.type == BluetoothDevice.DEVICE_TYPE_LE) {
                 byAddress[address] = DiscoveredBleSensor(name = name, address = address, rssi = -1)
@@ -91,7 +167,9 @@ internal object BleGattSupport {
         val gattConnected = runCatching {
             bluetoothManager?.getConnectedDevices(BluetoothProfile.GATT).orEmpty()
         }.getOrDefault(emptyList())
-        return gattConnected.filter { isHeartRateCandidateName(it.name) }
+        return gattConnected.filter {
+            it.type != BluetoothDevice.DEVICE_TYPE_CLASSIC && isHeartRateCandidateName(it.name)
+        }
     }
 
     fun hasScanPermission(context: Context): Boolean {
@@ -161,17 +239,30 @@ internal object BleGattSupport {
         gatt: BluetoothGatt,
         characteristic: BluetoothGattCharacteristic,
         cccdUuid: UUID
-    ) {
-        if (!hasConnectPermission(context)) return
-        gatt.setCharacteristicNotification(characteristic, true)
-        val cccd = characteristic.getDescriptor(cccdUuid) ?: return
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            gatt.writeDescriptor(cccd, BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE)
+    ): DescriptorWriteDispatch {
+        if (!hasConnectPermission(context)) return DescriptorWriteDispatch.FAILED
+        if (!gatt.setCharacteristicNotification(characteristic, true)) {
+            return DescriptorWriteDispatch.FAILED
+        }
+        val cccd = characteristic.getDescriptor(cccdUuid) ?: return DescriptorWriteDispatch.NO_CCCD_NEEDED
+        val notifySupported = (characteristic.properties and BluetoothGattCharacteristic.PROPERTY_NOTIFY) != 0
+        val indicateSupported = (characteristic.properties and BluetoothGattCharacteristic.PROPERTY_INDICATE) != 0
+        val cccdValue = if (!notifySupported && indicateSupported) {
+            BluetoothGattDescriptor.ENABLE_INDICATION_VALUE
+        } else {
+            BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
+        }
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            when (gatt.writeDescriptor(cccd, cccdValue)) {
+                BluetoothStatusCodes.SUCCESS -> DescriptorWriteDispatch.WRITING
+                BluetoothStatusCodes.ERROR_GATT_WRITE_REQUEST_BUSY -> DescriptorWriteDispatch.BUSY
+                else -> DescriptorWriteDispatch.FAILED
+            }
         } else {
             @Suppress("DEPRECATION")
-            cccd.value = BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
+            cccd.value = cccdValue
             @Suppress("DEPRECATION")
-            gatt.writeDescriptor(cccd)
+            if (gatt.writeDescriptor(cccd)) DescriptorWriteDispatch.WRITING else DescriptorWriteDispatch.FAILED
         }
     }
 }

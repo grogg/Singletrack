@@ -115,6 +115,7 @@ internal class BleWearableProbe(
         if (activeProbeGatt === gatt) activeProbeGatt = null
         scope.launch {
             if (foundHr) {
+                delay(250L)
                 sensorState.update {
                     it.copy(connectedWearableName = deviceName, connectedWearableNeedsHrBroadcast = false)
                 }

@@ -2,22 +2,13 @@ package com.example.data.bluetooth
 
 import android.annotation.SuppressLint
 import android.bluetooth.BluetoothAdapter
+import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothGatt
-import android.bluetooth.BluetoothGattCallback
-import android.bluetooth.BluetoothGattCharacteristic
 import android.bluetooth.BluetoothManager
 import android.bluetooth.BluetoothProfile
-import android.bluetooth.le.BluetoothLeScanner
-import android.bluetooth.le.ScanCallback
-import android.bluetooth.le.ScanFilter
-import android.bluetooth.le.ScanResult
-import android.bluetooth.le.ScanSettings
 import android.content.Context
-import android.os.Build
-import android.os.ParcelUuid
 import com.example.domain.model.BleConnectionStatus
 import com.example.domain.model.BleSensorUiState
-import com.example.domain.model.DiscoveredBleSensor
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -25,6 +16,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 
 internal enum class BleSensorKind { CSC, HR }
 
@@ -34,114 +27,72 @@ internal class BleGattSessionBridge(
     private val sensorState: MutableStateFlow<BleSensorUiState>,
     private val bluetoothManagerProvider: () -> BluetoothManager?,
     private val adapterProvider: () -> BluetoothAdapter?,
-    private val hasRequiredPermissions: () -> Boolean,
+    hasRequiredPermissions: () -> Boolean,
     private val refreshCapabilities: () -> Unit,
-    private val onStopChannel: (BleSensorKind) -> Unit,
+    onStopChannel: (BleSensorKind) -> Unit,
     private val onPrepareChannelConnect: (BleSensorKind) -> Unit,
     private val onStartWatchdog: (BleSensorKind) -> Unit,
     private val onChannelDisconnected: (BleSensorKind, Int, Int, String) -> Unit,
-    private val onPacketReceived: (BleSensorKind, UUID, ByteArray) -> Unit
+    onPacketReceived: (BleSensorKind, UUID, ByteArray) -> Unit,
+    private val onPairedAddressResolved: (BleSensorKind, String, String) -> Unit = { _, _, _ -> }
 ) {
     private var activeCscGatt: BluetoothGatt? = null
     private var activeHrGatt: BluetoothGatt? = null
-    private var activeScanner: BluetoothLeScanner? = null
-    private var activeScanCallback: ScanCallback? = null
-    private var activeScanKind: BleSensorKind? = null
-    private var scanTimeoutJob: Job? = null
+    private var cscConnectJob: Job? = null
+    private var hrConnectJob: Job? = null
+    private var cscConnectTimeoutJob: Job? = null
+    private var hrConnectTimeoutJob: Job? = null
+    private val cscConnectGen = AtomicInteger(0)
+    private val hrConnectGen = AtomicInteger(0)
 
-    @SuppressLint("MissingPermission")
-    fun startScan(
-        kind: BleSensorKind,
-        serviceUuid: UUID,
-        scanLabel: String,
-        scanningMessage: String
-    ) {
-        val scanner = acquireBleScanner(scanLabel) { message ->
-            updateChannelStatusMessage(kind, message)
-        } ?: return
+    private val cachedDevices = ConcurrentHashMap<String, BluetoothDevice>()
+    private val verifiedHrAddresses = ConcurrentHashMap.newKeySet<String>()
+    private val bondingCoordinator = BleBondingCoordinator(context)
 
-        stopActiveScan()
+    private val scanCoordinator = BleScanCoordinator(
+        context = context,
+        scope = scope,
+        sensorState = sensorState,
+        bluetoothManagerProvider = bluetoothManagerProvider,
+        adapterProvider = adapterProvider,
+        hasRequiredPermissions = hasRequiredPermissions,
+        refreshCapabilities = refreshCapabilities,
+        onStopChannel = onStopChannel,
+        onDeviceCached = { addr, dev -> cachedDevices[addr] = dev },
+        onVerifiedHrAddress = { addr -> verifiedHrAddresses.add(addr) },
+        isVerifiedHrAddress = { addr -> verifiedHrAddresses.contains(addr) },
+        verifiedHrAddressesSnapshot = { verifiedHrAddresses.toSet() }
+    )
 
-        val callback = createScanCallback(kind)
-        activeScanner = scanner
-        activeScanCallback = callback
-        activeScanKind = kind
+    private val callbackFactory = BleGattChannelCallbackFactory(
+        context = context,
+        scope = scope,
+        bondingCoordinator = bondingCoordinator,
+        getActiveGatt = ::getActiveGatt,
+        setActiveGatt = ::setActiveGatt,
+        isCurrentGen = ::isCurrentGen,
+        getChannelStatus = ::getChannelStatus,
+        cancelConnectTimeout = { kind ->
+            getConnectTimeoutJob(kind)?.cancel()
+            setConnectTimeoutJob(kind, null)
+        },
+        setConnectJob = ::setConnectJob,
+        markVerifiedHrAddress = { address -> verifiedHrAddresses.add(address) },
+        markChannelConnected = ::markChannelConnected,
+        updateConnectionState = ::updateConnectionState,
+        onHandshakeFailure = ::handleHandshakeFailure,
+        onFallbackHrScan = { name, failedAddr, gen ->
+            launchHrFallbackScanAndConnect(name, failedAddress = failedAddr, gen = gen)
+        },
+        onChannelDisconnected = onChannelDisconnected,
+        onPacketReceived = onPacketReceived
+    )
 
-        val preseededHr = if (kind == BleSensorKind.HR) {
-            BleGattSupport.collectKnownBleHrCandidates(context, bluetoothManagerProvider(), adapterProvider())
-        } else {
-            emptyList()
-        }
-
-        sensorState.update { current ->
-            when (kind) {
-                BleSensorKind.CSC -> current.copy(
-                    isScanning = true,
-                    isScanningHr = false,
-                    discoveredSensors = emptyList(),
-                    statusMessage = scanningMessage
-                )
-                BleSensorKind.HR -> current.copy(
-                    isScanning = false,
-                    isScanningHr = true,
-                    discoveredHrSensors = preseededHr,
-                    hrStatusMessage = if (preseededHr.isNotEmpty()) {
-                        "Found ${preseededHr.size} paired/connected device(s). Scanning…"
-                    } else {
-                        scanningMessage
-                    }
-                )
-            }
-        }
-
-        val filters = if (kind == BleSensorKind.CSC) {
-            listOf(ScanFilter.Builder().setServiceUuid(ParcelUuid(serviceUuid)).build())
-        } else {
-            emptyList()
-        }
-        val settings = ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY).build()
-        try {
-            scanner.startScan(filters, settings, callback)
-        } catch (_: SecurityException) {
-            activeScanner = null
-            activeScanCallback = null
-            activeScanKind = null
-            sensorState.update { current ->
-                when (kind) {
-                    BleSensorKind.CSC -> current.copy(
-                        isScanning = false,
-                        statusMessage = "Missing Bluetooth scan permission."
-                    )
-                    BleSensorKind.HR -> current.copy(
-                        isScanningHr = false,
-                        hrStatusMessage = "Missing Bluetooth scan permission."
-                    )
-                }
-            }
-            return
-        }
-
-        scanTimeoutJob?.cancel()
-        scanTimeoutJob = scope.launch {
-            delay(SCAN_TIMEOUT_MS)
-            onStopChannel(kind)
-        }
+    fun startScan(kind: BleSensorKind, serviceUuid: UUID, scanLabel: String, scanningMessage: String) {
+        scanCoordinator.startScan(kind, serviceUuid, scanLabel, scanningMessage)
     }
 
-    @SuppressLint("MissingPermission")
-    fun stopActiveScan(onlyKind: BleSensorKind? = null) {
-        if (onlyKind != null && activeScanKind != onlyKind) return
-        scanTimeoutJob?.cancel()
-        scanTimeoutJob = null
-        val scanner = activeScanner
-        val callback = activeScanCallback
-        activeScanner = null
-        activeScanCallback = null
-        activeScanKind = null
-        if (scanner != null && callback != null && BleGattSupport.hasScanPermission(context)) {
-            runCatching { scanner.stopScan(callback) }
-        }
-    }
+    fun stopActiveScan(onlyKind: BleSensorKind? = null): Boolean = scanCoordinator.stopActiveScan(onlyKind)
 
     @SuppressLint("MissingPermission")
     fun connectSensor(kind: BleSensorKind, address: String, name: String) {
@@ -157,68 +108,212 @@ internal class BleGattSessionBridge(
             return
         }
 
-        val currentStatus = when (kind) {
-            BleSensorKind.CSC -> sensorState.value.connectionStatus
-            BleSensorKind.HR -> sensorState.value.hrConnectionStatus
-        }
-        if (currentStatus == BleConnectionStatus.CONNECTED && getActiveGatt(kind) != null) {
+        if (getChannelStatus(kind) == BleConnectionStatus.CONNECTED && getActiveGatt(kind) != null) {
             return
         }
 
-        disconnectGatt(kind)
+        val gen = nextConnectGen(kind)
+        cancelConnectJobs(kind)
+        val stoppedScan = stopActiveScan(kind)
+        val hadOpenGatt = getActiveGatt(kind) != null
+        disconnectGatt(kind, cancelConnect = false)
         onPrepareChannelConnect(kind)
-
-        val device = runCatching { adapter.getRemoteDevice(address) }.getOrNull()
-        if (device == null) {
-            val invalidMsg = if (kind == BleSensorKind.CSC) {
-                "Saved sensor address is invalid."
-            } else {
-                "Saved HR sensor address is invalid."
-            }
-            updateConnectionState(kind, BleConnectionStatus.ERROR, invalidMsg)
-            return
-        }
-
         updateConnectionState(kind, BleConnectionStatus.CONNECTING, "Connecting to $name…")
 
-        try {
-            val gatt = BleGattSupport.connectGattCompat(context, device, createGattCallback(kind))
-            setActiveGatt(kind, gatt)
-            onStartWatchdog(kind)
-        } catch (_: SecurityException) {
-            updateConnectionState(kind, BleConnectionStatus.ERROR, "Bluetooth Connect permission required.")
+        val job = scope.launch {
+            if (stoppedScan || hadOpenGatt) {
+                delay(GATT_SETTLE_DELAY_MS)
+            }
+            attemptConnect(kind, address, name, attempt = 0, allowFallbackScan = (kind == BleSensorKind.HR), gen = gen)
         }
+        setConnectJob(kind, job)
     }
 
-    fun disconnectGatt(kind: BleSensorKind) {
+    fun disconnectGatt(kind: BleSensorKind, cancelConnect: Boolean = true) {
+        if (cancelConnect) {
+            nextConnectGen(kind)
+            cancelConnectJobs(kind)
+        } else {
+            getConnectTimeoutJob(kind)?.cancel()
+            setConnectTimeoutJob(kind, null)
+        }
         val gatt = getActiveGatt(kind)
         setActiveGatt(kind, null)
         BleGattSupport.disconnectAndClose(context, gatt)
     }
 
-    private fun acquireBleScanner(
-        label: String,
-        onError: (String) -> Unit
-    ): BluetoothLeScanner? {
-        refreshCapabilities()
-        val state = sensorState.value
-        if (!state.isBluetoothSupported) {
-            onError("Bluetooth Low Energy is not supported on this device.")
-            return null
+    @SuppressLint("MissingPermission")
+    private fun attemptConnect(
+        kind: BleSensorKind,
+        address: String,
+        name: String,
+        attempt: Int,
+        allowFallbackScan: Boolean,
+        gen: Int
+    ) {
+        if (!isCurrentGen(kind, gen)) return
+        val adapter = adapterProvider() ?: return
+        if (!adapter.isEnabled || !BleGattSupport.hasConnectPermission(context)) {
+            updateConnectionState(kind, BleConnectionStatus.DISCONNECTED, "Bluetooth unavailable for $name.")
+            return
         }
-        if (!hasRequiredPermissions()) {
-            onError("Bluetooth permission is required to scan for $label.")
-            return null
+
+        val device = resolveBluetoothDevice(adapter, address)
+        if (device == null) {
+            if (kind == BleSensorKind.HR && allowFallbackScan) {
+                launchHrFallbackScanAndConnect(name, failedAddress = null, gen = gen)
+            } else {
+                val invalidMsg = if (kind == BleSensorKind.CSC) "Saved sensor address is invalid." else "Saved HR sensor address is invalid."
+                updateConnectionState(kind, BleConnectionStatus.ERROR, invalidMsg)
+            }
+            return
         }
-        val adapter = adapterProvider()
-        if (adapter == null || !adapter.isEnabled) {
-            onError("Turn on Bluetooth in system settings to scan for $label.")
-            return null
+
+        val statusMsg = if (attempt == 0) "Connecting to $name…" else "Retrying $name…"
+        updateConnectionState(kind, BleConnectionStatus.CONNECTING, statusMsg)
+
+        val callback = callbackFactory.create(kind, address, name, attempt, allowFallbackScan, gen)
+        val gatt = try {
+            BleGattSupport.connectGattCompat(context, device, callback)
+        } catch (_: SecurityException) {
+            updateConnectionState(kind, BleConnectionStatus.ERROR, "Bluetooth Connect permission required.")
+            return
         }
-        return adapter.bluetoothLeScanner ?: run {
-            onError("BLE scanner unavailable.")
-            null
+
+        if (gatt == null) {
+            handleHandshakeFailure(kind, address, name, attempt, allowFallbackScan, 133, BluetoothProfile.STATE_DISCONNECTED, gen)
+            return
         }
+
+        setActiveGatt(kind, gatt)
+        onStartWatchdog(kind)
+        scheduleConnectTimeout(kind, gatt, address, name, attempt, allowFallbackScan, gen)
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun resolveBluetoothDevice(adapter: BluetoothAdapter, address: String): BluetoothDevice? {
+        cachedDevices[address]?.let { return it }
+        val connected = runCatching {
+            bluetoothManagerProvider()?.getConnectedDevices(BluetoothProfile.GATT).orEmpty()
+        }.getOrDefault(emptyList()).firstOrNull { it.address == address }
+        if (connected != null) {
+            cachedDevices[address] = connected
+            return connected
+        }
+        val bonded = runCatching { adapter.bondedDevices.orEmpty() }
+            .getOrDefault(emptySet())
+            .firstOrNull { it.address == address }
+        if (bonded != null) {
+            cachedDevices[address] = bonded
+            return bonded
+        }
+        return runCatching { adapter.getRemoteDevice(address) }.getOrNull()
+    }
+
+    private fun scheduleConnectTimeout(
+        kind: BleSensorKind,
+        gatt: BluetoothGatt,
+        address: String,
+        name: String,
+        attempt: Int,
+        allowFallbackScan: Boolean,
+        gen: Int
+    ) {
+        getConnectTimeoutJob(kind)?.cancel()
+        val timeoutMs = if (kind == BleSensorKind.HR) HR_CONNECT_TIMEOUT_MS else CSC_CONNECT_TIMEOUT_MS
+        val timeoutJob = scope.launch {
+            delay(timeoutMs)
+            if (!isCurrentGen(kind, gen)) return@launch
+            if (getActiveGatt(kind) !== gatt || getChannelStatus(kind) == BleConnectionStatus.CONNECTED) return@launch
+            setActiveGatt(kind, null)
+            BleGattSupport.disconnectAndClose(context, gatt)
+            handleHandshakeFailure(kind, address, name, attempt, allowFallbackScan, 133, BluetoothProfile.STATE_DISCONNECTED, gen)
+        }
+        setConnectTimeoutJob(kind, timeoutJob)
+    }
+
+    private fun handleHandshakeFailure(
+        kind: BleSensorKind,
+        address: String,
+        name: String,
+        attempt: Int,
+        allowFallbackScan: Boolean,
+        status: Int,
+        newState: Int,
+        gen: Int
+    ) {
+        if (!isCurrentGen(kind, gen)) return
+        if (attempt < MAX_CONNECT_RETRIES && BleGattSupport.shouldRetryGattStatus(status)) {
+            val retryJob = scope.launch {
+                delay(RETRY_DELAY_MS)
+                if (!isCurrentGen(kind, gen)) return@launch
+                attemptConnect(kind, address, name, attempt + 1, allowFallbackScan, gen)
+            }
+            setConnectJob(kind, retryJob)
+            return
+        }
+        if (kind == BleSensorKind.HR && allowFallbackScan) {
+            launchHrFallbackScanAndConnect(name, failedAddress = null, gen = gen)
+            return
+        }
+        val label = if (kind == BleSensorKind.CSC) "Sensor" else "HR sensor"
+        onChannelDisconnected(kind, status, newState, label)
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun launchHrFallbackScanAndConnect(name: String, failedAddress: String?, gen: Int) {
+        if (!isCurrentGen(BleSensorKind.HR, gen)) return
+        val job = scope.launch {
+            updateConnectionState(
+                BleSensorKind.HR,
+                BleConnectionStatus.CONNECTING,
+                "Searching for live Heart Rate broadcast from $name…"
+            )
+            delay(GATT_SETTLE_DELAY_MS)
+            if (!isCurrentGen(BleSensorKind.HR, gen)) return@launch
+
+            val found = BleHrFallbackScanner.findLiveHrScanResult(
+                context = context,
+                adapter = adapterProvider(),
+                targetName = name,
+                excludedAddress = failedAddress
+            )
+            if (!isCurrentGen(BleSensorKind.HR, gen)) return@launch
+
+            val foundDevice = found?.device
+            val foundAddress = foundDevice?.address
+            if (foundDevice == null || foundAddress == null) {
+                updateConnectionState(
+                    BleSensorKind.HR,
+                    BleConnectionStatus.ERROR,
+                    "Could not reach Heart Rate service on $name. Confirm 'Share heart rate' is enabled and active, then Scan again."
+                )
+                return@launch
+            }
+
+            cachedDevices[foundAddress] = foundDevice
+            verifiedHrAddresses.add(foundAddress)
+            val resolvedName = BleGattSupport.resolveScanDeviceName(
+                context = context,
+                result = found,
+                device = foundDevice,
+                address = foundAddress,
+                fallbackPrefix = name
+            )
+            val finalName = if (resolvedName.startsWith("HR Monitor (") || resolvedName.isBlank()) name else resolvedName
+            onPairedAddressResolved(BleSensorKind.HR, finalName, foundAddress)
+            delay(GATT_SETTLE_DELAY_MS)
+            attemptConnect(BleSensorKind.HR, foundAddress, finalName, attempt = 0, allowFallbackScan = false, gen = gen)
+        }
+        setConnectJob(BleSensorKind.HR, job)
+    }
+
+    private fun markChannelConnected(kind: BleSensorKind, fallbackName: String) {
+        val sensorName = when (kind) {
+            BleSensorKind.CSC -> sensorState.value.pairedSensor?.name ?: fallbackName
+            BleSensorKind.HR -> sensorState.value.pairedHrSensor?.name ?: fallbackName
+        }
+        updateConnectionState(kind, BleConnectionStatus.CONNECTED, "Connected to $sensorName")
     }
 
     private fun getActiveGatt(kind: BleSensorKind): BluetoothGatt? = when (kind) {
@@ -233,20 +328,54 @@ internal class BleGattSessionBridge(
         }
     }
 
-    private fun updateChannelStatusMessage(kind: BleSensorKind, message: String) {
-        sensorState.update { current ->
-            when (kind) {
-                BleSensorKind.CSC -> current.copy(statusMessage = message)
-                BleSensorKind.HR -> current.copy(hrStatusMessage = message)
+    private fun getChannelStatus(kind: BleSensorKind): BleConnectionStatus = when (kind) {
+        BleSensorKind.CSC -> sensorState.value.connectionStatus
+        BleSensorKind.HR -> sensorState.value.hrConnectionStatus
+    }
+
+    private fun nextConnectGen(kind: BleSensorKind): Int = when (kind) {
+        BleSensorKind.CSC -> cscConnectGen.incrementAndGet()
+        BleSensorKind.HR -> hrConnectGen.incrementAndGet()
+    }
+
+    private fun isCurrentGen(kind: BleSensorKind, gen: Int): Boolean = when (kind) {
+        BleSensorKind.CSC -> cscConnectGen.get() == gen
+        BleSensorKind.HR -> hrConnectGen.get() == gen
+    }
+
+    private fun setConnectJob(kind: BleSensorKind, job: Job?) {
+        when (kind) {
+            BleSensorKind.CSC -> cscConnectJob = job
+            BleSensorKind.HR -> hrConnectJob = job
+        }
+    }
+
+    private fun getConnectTimeoutJob(kind: BleSensorKind): Job? = when (kind) {
+        BleSensorKind.CSC -> cscConnectTimeoutJob
+        BleSensorKind.HR -> hrConnectTimeoutJob
+    }
+
+    private fun setConnectTimeoutJob(kind: BleSensorKind, job: Job?) {
+        when (kind) {
+            BleSensorKind.CSC -> cscConnectTimeoutJob = job
+            BleSensorKind.HR -> hrConnectTimeoutJob = job
+        }
+    }
+
+    private fun cancelConnectJobs(kind: BleSensorKind) {
+        when (kind) {
+            BleSensorKind.CSC -> {
+                cscConnectJob?.cancel(); cscConnectJob = null
+                cscConnectTimeoutJob?.cancel(); cscConnectTimeoutJob = null
+            }
+            BleSensorKind.HR -> {
+                hrConnectJob?.cancel(); hrConnectJob = null
+                hrConnectTimeoutJob?.cancel(); hrConnectTimeoutJob = null
             }
         }
     }
 
-    private fun updateConnectionState(
-        kind: BleSensorKind,
-        status: BleConnectionStatus,
-        message: String
-    ) {
+    private fun updateConnectionState(kind: BleSensorKind, status: BleConnectionStatus, message: String) {
         sensorState.update { current ->
             when (kind) {
                 BleSensorKind.CSC -> current.copy(connectionStatus = status, statusMessage = message)
@@ -255,161 +384,11 @@ internal class BleGattSessionBridge(
         }
     }
 
-    private fun createScanCallback(kind: BleSensorKind): ScanCallback = object : ScanCallback() {
-        override fun onScanResult(callbackType: Int, result: ScanResult) {
-            val device = result.device ?: return
-            val address = device.address ?: return
-            val fallbackPrefix = if (kind == BleSensorKind.CSC) "Cycling Sensor" else "HR Monitor"
-            val resolvedName = BleGattSupport.resolveScanDeviceName(context, result, device, address, fallbackPrefix)
-            if (kind == BleSensorKind.HR) {
-                val hasHrUuid = result.scanRecord?.serviceUuids
-                    ?.any { it.uuid == BleCyclingSensorManager.HR_SERVICE_UUID } == true
-                if (!hasHrUuid && !BleGattSupport.isHeartRateCandidateName(resolvedName)) {
-                    return
-                }
-            }
-            val candidate = DiscoveredBleSensor(
-                name = resolvedName,
-                address = address,
-                rssi = result.rssi
-            )
-            sensorState.update { current ->
-                when (kind) {
-                    BleSensorKind.CSC -> {
-                        val updated = (current.discoveredSensors.filterNot { it.address == address } + candidate)
-                            .sortedByDescending { it.rssi }
-                        current.copy(
-                            discoveredSensors = updated,
-                            statusMessage = "Found ${updated.size} BLE cycling sensor(s)"
-                        )
-                    }
-                    BleSensorKind.HR -> {
-                        val updated = (current.discoveredHrSensors.filterNot { it.address == address } + candidate)
-                            .sortedByDescending { it.rssi }
-                        current.copy(
-                            discoveredHrSensors = updated,
-                            hrStatusMessage = "Found ${updated.size} BLE heart rate sensor(s)"
-                        )
-                    }
-                }
-            }
-        }
-
-        override fun onScanFailed(errorCode: Int) {
-            sensorState.update { current ->
-                when (kind) {
-                    BleSensorKind.CSC -> current.copy(
-                        isScanning = false,
-                        statusMessage = "BLE sensor scan failed (code $errorCode)."
-                    )
-                    BleSensorKind.HR -> current.copy(
-                        isScanningHr = false,
-                        hrStatusMessage = "BLE HR sensor scan failed (code $errorCode)."
-                    )
-                }
-            }
-        }
-    }
-
-    private fun createGattCallback(kind: BleSensorKind): BluetoothGattCallback {
-        val serviceUuid = if (kind == BleSensorKind.CSC) {
-            BleCyclingSensorManager.CSC_SERVICE_UUID
-        } else {
-            BleCyclingSensorManager.HR_SERVICE_UUID
-        }
-        val charUuid = if (kind == BleSensorKind.CSC) {
-            BleCyclingSensorManager.CSC_MEASUREMENT_CHAR_UUID
-        } else {
-            BleCyclingSensorManager.HR_MEASUREMENT_CHAR_UUID
-        }
-        val label = if (kind == BleSensorKind.CSC) "Sensor" else "HR sensor"
-
-        return object : BluetoothGattCallback() {
-            @SuppressLint("MissingPermission")
-            override fun onConnectionStateChange(gatt: BluetoothGatt, status: Int, newState: Int) {
-                val active = getActiveGatt(kind)
-                if (active != null && active !== gatt) {
-                    if (BleGattSupport.hasConnectPermission(context)) {
-                        runCatching { gatt.close() }
-                    }
-                    return
-                }
-                if (newState == BluetoothProfile.STATE_CONNECTED && status == BluetoothGatt.GATT_SUCCESS) {
-                    if (BleGattSupport.hasConnectPermission(context)) {
-                        gatt.discoverServices()
-                    }
-                } else if (newState == BluetoothProfile.STATE_DISCONNECTED || status != BluetoothGatt.GATT_SUCCESS) {
-                    if (active === gatt && BleGattSupport.hasConnectPermission(context)) {
-                        runCatching { gatt.close() }
-                        setActiveGatt(kind, null)
-                    }
-                    onChannelDisconnected(kind, status, newState, label)
-                }
-            }
-
-            @SuppressLint("MissingPermission")
-            override fun onServicesDiscovered(gatt: BluetoothGatt, status: Int) {
-                if (status != BluetoothGatt.GATT_SUCCESS) {
-                    val errMsg = if (kind == BleSensorKind.CSC) {
-                        "Could not read cycling sensor services."
-                    } else {
-                        "Could not read heart rate sensor services."
-                    }
-                    updateConnectionState(kind, BleConnectionStatus.ERROR, errMsg)
-                    return
-                }
-
-                val characteristic = gatt.getService(serviceUuid)?.getCharacteristic(charUuid)
-                if (characteristic == null) {
-                    val unsupportedMsg = if (kind == BleSensorKind.CSC) {
-                        "Device does not expose CSC Speed/Cadence service (0x1816)."
-                    } else {
-                        "Device does not expose Heart Rate service (0x180D)."
-                    }
-                    updateConnectionState(kind, BleConnectionStatus.ERROR, unsupportedMsg)
-                    return
-                }
-
-                if (!BleGattSupport.hasConnectPermission(context)) return
-                BleGattSupport.enableCharacteristicNotifications(
-                    context,
-                    gatt,
-                    characteristic,
-                    BleCyclingSensorManager.CCCD_UUID
-                )
-
-                val sensorName = when (kind) {
-                    BleSensorKind.CSC -> sensorState.value.pairedSensor?.name
-                        ?: BleSensorPreferences.DEFAULT_CSC_NAME
-                    BleSensorKind.HR -> sensorState.value.pairedHrSensor?.name
-                        ?: BleSensorPreferences.DEFAULT_HR_NAME
-                }
-                updateConnectionState(kind, BleConnectionStatus.CONNECTED, "Connected to $sensorName")
-            }
-
-            override fun onCharacteristicChanged(
-                gatt: BluetoothGatt,
-                characteristic: BluetoothGattCharacteristic,
-                value: ByteArray
-            ) {
-                onPacketReceived(kind, characteristic.uuid, value)
-            }
-
-            @Suppress("DEPRECATION")
-            @Deprecated("Deprecated in API 33")
-            override fun onCharacteristicChanged(
-                gatt: BluetoothGatt,
-                characteristic: BluetoothGattCharacteristic
-            ) {
-                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
-                    val value = characteristic.value ?: return
-                    onPacketReceived(kind, characteristic.uuid, value)
-                }
-            }
-        }
-    }
-
     private companion object {
-        const val SCAN_TIMEOUT_MS = 12_000L
+        const val GATT_SETTLE_DELAY_MS = 250L
+        const val RETRY_DELAY_MS = 450L
+        const val HR_CONNECT_TIMEOUT_MS = 8_000L
+        const val CSC_CONNECT_TIMEOUT_MS = 10_000L
+        const val MAX_CONNECT_RETRIES = 1
     }
 }

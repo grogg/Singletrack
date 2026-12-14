@@ -4,7 +4,6 @@ import android.Manifest
 import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothGatt
 import android.bluetooth.BluetoothManager
-import android.bluetooth.BluetoothProfile
 import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
@@ -79,7 +78,8 @@ class BleCyclingSensorManager(private val context: Context) {
         },
         onStartWatchdog = ::startStaleWatchdog,
         onChannelDisconnected = ::onChannelDisconnected,
-        onPacketReceived = ::dispatchPacket
+        onPacketReceived = ::dispatchPacket,
+        onPairedAddressResolved = ::handleResolvedSensorAddress
     )
 
     private val wearableProbe = BleWearableProbe(
@@ -106,21 +106,16 @@ class BleCyclingSensorManager(private val context: Context) {
         pairedHrSensor = preferences.loadPairedHrSensor()
     )
 
-    fun hasRequiredPermissions(): Boolean {
-        return requiredPermissions().all { perm ->
-            ContextCompat.checkSelfPermission(context, perm) == PackageManager.PERMISSION_GRANTED
-        }
+    fun hasRequiredPermissions(): Boolean = requiredPermissions().all { perm ->
+        ContextCompat.checkSelfPermission(context, perm) == PackageManager.PERMISSION_GRANTED
     }
 
     fun refreshCapabilities() {
-        val supported = isBleSupported()
-        val enabled = bluetoothAdapter?.isEnabled == true
-        val permsGranted = hasRequiredPermissions()
         _sensorState.update {
             it.copy(
-                isBluetoothSupported = supported,
-                isBluetoothEnabled = enabled,
-                hasBluetoothPermissions = permsGranted
+                isBluetoothSupported = isBleSupported(),
+                isBluetoothEnabled = bluetoothAdapter?.isEnabled == true,
+                hasBluetoothPermissions = hasRequiredPermissions()
             )
         }
     }
@@ -236,6 +231,7 @@ class BleCyclingSensorManager(private val context: Context) {
     }
 
     fun startHrScan() {
+        wearableProbe.cancel()
         sessionBridge.startScan(
             kind = BleSensorKind.HR,
             serviceUuid = HR_SERVICE_UUID,
@@ -251,9 +247,7 @@ class BleCyclingSensorManager(private val context: Context) {
         _sensorState.update { current ->
             val msg = if (current.discoveredHrSensors.isEmpty() && current.hrConnectionStatus == BleConnectionStatus.DISCONNECTED) {
                 "No Heart Rate monitors found. Ensure your chest strap or armband is worn and awake."
-            } else {
-                null
-            }
+            } else null
             current.copy(isScanningHr = false, hrStatusMessage = msg ?: current.hrStatusMessage)
         }
     }
@@ -275,8 +269,16 @@ class BleCyclingSensorManager(private val context: Context) {
     }
 
     fun connectPairedHrSensor() {
+        wearableProbe.cancel()
         val paired = _sensorState.value.pairedHrSensor ?: return
         sessionBridge.connectSensor(kind = BleSensorKind.HR, address = paired.address, name = paired.name)
+    }
+
+    private fun handleResolvedSensorAddress(kind: BleSensorKind, resolvedName: String, resolvedAddress: String) {
+        if (kind != BleSensorKind.HR) return
+        val updated = PairedHrSensor(name = resolvedName, address = resolvedAddress)
+        preferences.savePairedHrSensor(updated)
+        _sensorState.update { it.copy(pairedHrSensor = updated) }
     }
 
     fun forgetPairedHrSensor() {
@@ -347,43 +349,29 @@ class BleCyclingSensorManager(private val context: Context) {
         }
     }
 
+    @Suppress("UNUSED_PARAMETER")
     private fun onChannelDisconnected(kind: BleSensorKind, status: Int, newState: Int, label: String) {
-        val targetStatus = if (status != BluetoothGatt.GATT_SUCCESS && newState != BluetoothProfile.STATE_DISCONNECTED) {
-            BleConnectionStatus.ERROR
-        } else {
-            BleConnectionStatus.DISCONNECTED
-        }
-        val message = if (status != BluetoothGatt.GATT_SUCCESS) {
-            "$label disconnected (status $status)"
-        } else {
-            "$label disconnected"
+        val targetStatus = if (status != BluetoothGatt.GATT_SUCCESS) BleConnectionStatus.ERROR else BleConnectionStatus.DISCONNECTED
+        val message = when {
+            status != BluetoothGatt.GATT_SUCCESS && kind == BleSensorKind.HR ->
+                "Could not connect to $label (GATT $status). Confirm 'Share heart rate' is active and try again."
+            status != BluetoothGatt.GATT_SUCCESS -> "$label disconnected (status $status)"
+            else -> "$label disconnected"
         }
 
         when (kind) {
             BleSensorKind.CSC -> {
-                cscWatchdogJob?.cancel()
-                cscWatchdogJob = null
-                lastWheelPacketAtMillis = 0L
-                lastCrankPacketAtMillis = 0L
+                cscWatchdogJob?.cancel(); cscWatchdogJob = null
+                lastWheelPacketAtMillis = 0L; lastCrankPacketAtMillis = 0L
                 _sensorState.update {
-                    it.copy(
-                        connectionStatus = targetStatus,
-                        liveSpeedMph = null,
-                        liveCadenceRpm = null,
-                        statusMessage = message
-                    )
+                    it.copy(connectionStatus = targetStatus, liveSpeedMph = null, liveCadenceRpm = null, statusMessage = message)
                 }
             }
             BleSensorKind.HR -> {
-                hrWatchdogJob?.cancel()
-                hrWatchdogJob = null
+                hrWatchdogJob?.cancel(); hrWatchdogJob = null
                 lastHrPacketAtMillis = 0L
                 _sensorState.update {
-                    it.copy(
-                        hrConnectionStatus = targetStatus,
-                        liveHeartRateBpm = null,
-                        hrStatusMessage = message
-                    )
+                    it.copy(hrConnectionStatus = targetStatus, liveHeartRateBpm = null, hrStatusMessage = message)
                 }
             }
         }
