@@ -70,5 +70,6 @@ class BleGattSupportTest {
         assertTrue(BleGattSupport.isAuthRequiredGattStatus(BluetoothGatt.GATT_INSUFFICIENT_ENCRYPTION))
         assertTrue(BleGattSupport.isAuthRequiredGattStatus(137))
         assertFalse(BleGattSupport.isAuthRequiredGattStatus(133))
+        assertFalse(BleGattSupport.refreshDeviceCache(null))
     }
 }

@@ -3,11 +3,9 @@ package com.example.data.bluetooth
 import android.annotation.SuppressLint
 import android.bluetooth.BluetoothAdapter
 import android.bluetooth.le.ScanCallback
-import android.bluetooth.le.ScanFilter
 import android.bluetooth.le.ScanResult
 import android.bluetooth.le.ScanSettings
 import android.content.Context
-import android.os.ParcelUuid
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -28,7 +26,8 @@ internal object BleHrFallbackScanner {
         }
         val scanner = adapter.bluetoothLeScanner ?: return null
         val exactMatchDeferred = CompletableDeferred<ScanResult?>()
-        var secondaryCandidate: ScanResult? = null
+        var namedFallback: ScanResult? = null
+        var uuidFallback: ScanResult? = null
 
         val callback = object : ScanCallback() {
             override fun onScanResult(callbackType: Int, result: ScanResult) {
@@ -42,15 +41,22 @@ internal object BleHrFallbackScanner {
                     address = address,
                     fallbackPrefix = "HR Monitor"
                 )
-                if (BleGattSupport.matchesTargetWearableName(resolvedName, targetName)) {
+                val hasHrUuid = result.scanRecord?.serviceUuids
+                    ?.any { it.uuid == BleCyclingSensorManager.HR_SERVICE_UUID } == true
+                val nameMatches = BleGattSupport.matchesTargetWearableName(resolvedName, targetName)
+
+                if (hasHrUuid && nameMatches) {
                     exactMatchDeferred.complete(result)
                     return
                 }
+                if (nameMatches && namedFallback == null) {
+                    namedFallback = result
+                }
                 val advertisedBlank = result.scanRecord?.deviceName.isNullOrBlank()
-                if (secondaryCandidate == null &&
+                if (hasHrUuid && uuidFallback == null &&
                     (advertisedBlank || BleGattSupport.isHeartRateCandidateName(resolvedName))
                 ) {
-                    secondaryCandidate = result
+                    uuidFallback = result
                 }
             }
 
@@ -59,18 +65,13 @@ internal object BleHrFallbackScanner {
             }
         }
 
-        val filters = listOf(
-            ScanFilter.Builder()
-                .setServiceUuid(ParcelUuid(BleCyclingSensorManager.HR_SERVICE_UUID))
-                .build()
-        )
         val settings = ScanSettings.Builder()
             .setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY)
             .build()
 
         return try {
             val started = runCatching {
-                scanner.startScan(filters, settings, callback)
+                scanner.startScan(emptyList(), settings, callback)
                 true
             }.getOrDefault(false)
             if (!started) return null
@@ -78,7 +79,7 @@ internal object BleHrFallbackScanner {
             val matched = withTimeoutOrNull(timeoutMs) {
                 val fallbackTimer = kotlinx.coroutines.CoroutineScope(kotlin.coroutines.coroutineContext).launch {
                     delay(SECONDARY_FALLBACK_WAIT_MS)
-                    secondaryCandidate?.let { exactMatchDeferred.complete(it) }
+                    (uuidFallback ?: namedFallback)?.let { exactMatchDeferred.complete(it) }
                 }
                 try {
                     exactMatchDeferred.await()
@@ -86,7 +87,7 @@ internal object BleHrFallbackScanner {
                     fallbackTimer.cancel()
                 }
             }
-            matched ?: secondaryCandidate
+            matched ?: uuidFallback ?: namedFallback
         } finally {
             if (BleGattSupport.hasScanPermission(context)) {
                 runCatching { scanner.stopScan(callback) }

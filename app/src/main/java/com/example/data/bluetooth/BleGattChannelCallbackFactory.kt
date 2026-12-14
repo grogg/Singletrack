@@ -1,6 +1,7 @@
 package com.example.data.bluetooth
 
 import android.annotation.SuppressLint
+import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothGatt
 import android.bluetooth.BluetoothGattCallback
 import android.bluetooth.BluetoothGattCharacteristic
@@ -54,6 +55,8 @@ internal class BleGattChannelCallbackFactory(
         }
         val label = if (kind == BleSensorKind.CSC) "Sensor" else "HR sensor"
         var descriptorWriteRetries = 0
+        var authRetries = 0
+        var serviceRefreshAttempted = false
         var targetCharacteristic: BluetoothGattCharacteristic? = null
 
         return object : BluetoothGattCallback() {
@@ -61,15 +64,30 @@ internal class BleGattChannelCallbackFactory(
             override fun onConnectionStateChange(gatt: BluetoothGatt, status: Int, newState: Int) {
                 val active = getActiveGatt(kind)
                 if ((active != null && active !== gatt) || !isCurrentGen(kind, gen)) {
-                    if (BleGattSupport.hasConnectPermission(context)) {
-                        runCatching { gatt.close() }
-                    }
+                    if (BleGattSupport.hasConnectPermission(context)) runCatching { gatt.close() }
                     return
                 }
                 if (newState == BluetoothProfile.STATE_CONNECTED && status == BluetoothGatt.GATT_SUCCESS) {
                     cancelConnectTimeout(kind)
-                    val started = BleGattSupport.hasConnectPermission(context) &&
-                        runCatching { gatt.discoverServices() }.getOrDefault(false)
+                    if (!BleGattSupport.hasConnectPermission(context)) return
+                    if (gatt.device.bondState == BluetoothDevice.BOND_BONDING) {
+                        val bondWaitJob = scope.launch {
+                            updateConnectionState(kind, BleConnectionStatus.CONNECTING, "Completing Bluetooth pairing for $name…")
+                            bondingCoordinator.ensureBonded(gatt.device)
+                            delay(GATT_SETTLE_DELAY_MS)
+                            if (isCurrentGen(kind, gen) && getActiveGatt(kind) === gatt) {
+                                val started = runCatching { gatt.discoverServices() }.getOrDefault(false)
+                                if (!started) {
+                                    setActiveGatt(kind, null)
+                                    BleGattSupport.disconnectAndClose(context, gatt)
+                                    onHandshakeFailure(kind, address, name, attempt, allowFallbackScan, 133, newState, gen)
+                                }
+                            }
+                        }
+                        setConnectJob(kind, bondWaitJob)
+                        return
+                    }
+                    val started = runCatching { gatt.discoverServices() }.getOrDefault(false)
                     if (!started) {
                         setActiveGatt(kind, null)
                         if (BleGattSupport.hasConnectPermission(context)) runCatching { gatt.close() }
@@ -78,12 +96,8 @@ internal class BleGattChannelCallbackFactory(
                 } else if (newState == BluetoothProfile.STATE_DISCONNECTED || status != BluetoothGatt.GATT_SUCCESS) {
                     cancelConnectTimeout(kind)
                     val wasConnected = getChannelStatus(kind) == BleConnectionStatus.CONNECTED
-                    if (active === gatt) {
-                        setActiveGatt(kind, null)
-                    }
-                    if (BleGattSupport.hasConnectPermission(context)) {
-                        runCatching { gatt.close() }
-                    }
+                    if (active === gatt) setActiveGatt(kind, null)
+                    if (BleGattSupport.hasConnectPermission(context)) runCatching { gatt.close() }
                     if (!wasConnected) {
                         onHandshakeFailure(kind, address, name, attempt, allowFallbackScan, status, newState, gen)
                     } else {
@@ -106,33 +120,33 @@ internal class BleGattChannelCallbackFactory(
                 if (status != BluetoothGatt.GATT_SUCCESS) {
                     setActiveGatt(kind, null)
                     BleGattSupport.disconnectAndClose(context, gatt)
-                    onHandshakeFailure(
-                        kind,
-                        address,
-                        name,
-                        attempt,
-                        allowFallbackScan,
-                        status,
-                        BluetoothProfile.STATE_DISCONNECTED,
-                        gen
-                    )
+                    onHandshakeFailure(kind, address, name, attempt, allowFallbackScan, status, BluetoothProfile.STATE_DISCONNECTED, gen)
                     return
                 }
 
                 val characteristic = gatt.getService(serviceUuid)?.getCharacteristic(charUuid)
                 if (characteristic == null) {
+                    if (!serviceRefreshAttempted && BleGattSupport.refreshDeviceCache(gatt)) {
+                        serviceRefreshAttempted = true
+                        val refreshJob = scope.launch {
+                            delay(CACHE_REFRESH_DELAY_MS)
+                            if (isCurrentGen(kind, gen) && getActiveGatt(kind) === gatt &&
+                                BleGattSupport.hasConnectPermission(context)
+                            ) {
+                                val restarted = runCatching { gatt.discoverServices() }.getOrDefault(false)
+                                if (!restarted) {
+                                    setActiveGatt(kind, null)
+                                    BleGattSupport.disconnectAndClose(context, gatt)
+                                    finishMissingService(kind, address, name, allowFallbackScan, gen)
+                                }
+                            }
+                        }
+                        setConnectJob(kind, refreshJob)
+                        return
+                    }
                     setActiveGatt(kind, null)
                     BleGattSupport.disconnectAndClose(context, gatt)
-                    if (kind == BleSensorKind.HR && allowFallbackScan) {
-                        onFallbackHrScan(name, address, gen)
-                    } else {
-                        val unsupportedMsg = if (kind == BleSensorKind.CSC) {
-                            "Device does not expose CSC Speed/Cadence service (0x1816)."
-                        } else {
-                            "Device does not expose Heart Rate service (0x180D). Ensure 'Share heart rate' is turned on and active, then Scan again."
-                        }
-                        updateConnectionState(kind, BleConnectionStatus.ERROR, unsupportedMsg)
-                    }
+                    finishMissingService(kind, address, name, allowFallbackScan, gen)
                     return
                 }
 
@@ -153,18 +167,30 @@ internal class BleGattChannelCallbackFactory(
 
                 if (BleGattSupport.isAuthRequiredGattStatus(status)) {
                     val ch = targetCharacteristic ?: return
-                    val bondJob = scope.launch {
+                    if (authRetries >= 2) {
+                        setActiveGatt(kind, null)
+                        BleGattSupport.disconnectAndClose(context, gatt)
                         updateConnectionState(
                             kind,
-                            BleConnectionStatus.CONNECTING,
-                            "Pairing $name for encrypted Heart Rate access…"
+                            BleConnectionStatus.ERROR,
+                            "Encrypted Heart Rate pairing rejected by $name (GATT $status). Toggle 'Share heart rate' off and on, then try again."
                         )
+                        return
+                    }
+                    val attemptIndex = authRetries++
+                    val bondJob = scope.launch {
+                        updateConnectionState(kind, BleConnectionStatus.CONNECTING, "Pairing $name for encrypted Heart Rate access…")
+                        val alreadyBonded = BleGattSupport.hasConnectPermission(context) &&
+                            gatt.device.bondState == BluetoothDevice.BOND_BONDED
                         val outcome = bondingCoordinator.ensureBonded(gatt.device)
                         if (!isCurrentGen(kind, gen) || getActiveGatt(kind) !== gatt) return@launch
                         when (outcome) {
                             BondOutcome.BONDED -> {
                                 delay(GATT_SETTLE_DELAY_MS)
-                                if (isCurrentGen(kind, gen) && getActiveGatt(kind) === gatt) {
+                                if (!isCurrentGen(kind, gen) || getActiveGatt(kind) !== gatt) return@launch
+                                if (alreadyBonded && attemptIndex == 0) {
+                                    runCatching { gatt.discoverServices() }
+                                } else {
                                     dispatchNotifications(kind, gatt, ch, name, gen, busyRetryCount = 0)
                                 }
                             }
@@ -196,11 +222,7 @@ internal class BleGattChannelCallbackFactory(
                 } else {
                     setActiveGatt(kind, null)
                     BleGattSupport.disconnectAndClose(context, gatt)
-                    updateConnectionState(
-                        kind,
-                        BleConnectionStatus.ERROR,
-                        "Could not enable $label notifications (status $status)."
-                    )
+                    updateConnectionState(kind, BleConnectionStatus.ERROR, "Could not enable $label notifications (status $status).")
                 }
             }
 
@@ -223,6 +245,25 @@ internal class BleGattChannelCallbackFactory(
                     onPacketReceived(kind, characteristic.uuid, value)
                 }
             }
+        }
+    }
+
+    private fun finishMissingService(
+        kind: BleSensorKind,
+        address: String,
+        name: String,
+        allowFallbackScan: Boolean,
+        gen: Int
+    ) {
+        if (kind == BleSensorKind.HR && allowFallbackScan) {
+            onFallbackHrScan(name, address, gen)
+        } else {
+            val unsupportedMsg = if (kind == BleSensorKind.CSC) {
+                "Device does not expose CSC Speed/Cadence service (0x1816)."
+            } else {
+                "Device does not expose Heart Rate service (0x180D). Confirm 'Share heart rate' is turned on and active in Google Health, then Scan again."
+            }
+            updateConnectionState(kind, BleConnectionStatus.ERROR, unsupportedMsg)
         }
     }
 
@@ -270,5 +311,6 @@ internal class BleGattChannelCallbackFactory(
 
     private companion object {
         const val GATT_SETTLE_DELAY_MS = 250L
+        const val CACHE_REFRESH_DELAY_MS = 350L
     }
 }

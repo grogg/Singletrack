@@ -123,6 +123,10 @@ internal class BleScanCoordinator(
         }
     }
 
+    @Volatile
+    var lastScanStoppedAtMillis: Long = 0L
+        private set
+
     @SuppressLint("MissingPermission")
     fun stopActiveScan(onlyKind: BleSensorKind? = null): Boolean {
         if (onlyKind != null && activeScanKind != onlyKind) return false
@@ -135,6 +139,7 @@ internal class BleScanCoordinator(
         activeScanKind = null
         if (scanner != null && callback != null && BleGattSupport.hasScanPermission(context)) {
             runCatching { scanner.stopScan(callback) }
+            lastScanStoppedAtMillis = System.currentTimeMillis()
             return true
         }
         return false

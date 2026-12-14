@@ -28,6 +28,9 @@ internal class BleWearableProbe(
     private var probeJob: Job? = null
     @Volatile
     private var activeProbeGatt: BluetoothGatt? = null
+    @Volatile
+    var lastClosedAtMillis: Long = 0L
+        private set
     private var lastAttemptedAddress: String? = null
     private var lastAttemptMillis: Long = 0L
 
@@ -58,27 +61,48 @@ internal class BleWearableProbe(
 
         probeJob = scope.launch {
             val completed = AtomicBoolean(false)
+            val refreshedCache = AtomicBoolean(false)
             val callback = object : BluetoothGattCallback() {
                 override fun onConnectionStateChange(gatt: BluetoothGatt, status: Int, newState: Int) {
                     if (completed.get()) return
                     if (newState == BluetoothProfile.STATE_CONNECTED && status == BluetoothGatt.GATT_SUCCESS) {
                         val started = BleGattSupport.hasConnectPermission(context) && gatt.discoverServices()
                         if (!started && completed.compareAndSet(false, true)) {
-                            finishProbe(gatt, deviceName, address, foundHr = false, onFoundHrService = onFoundHrService)
+                            finishProbe(gatt, deviceName, address, foundHr = false, verifiedAbsence = false, onFoundHrService = onFoundHrService)
                         }
                     } else if (newState == BluetoothProfile.STATE_DISCONNECTED || status != BluetoothGatt.GATT_SUCCESS) {
                         if (completed.compareAndSet(false, true)) {
-                            finishProbe(gatt, deviceName, address, foundHr = false, onFoundHrService = onFoundHrService)
+                            finishProbe(gatt, deviceName, address, foundHr = false, verifiedAbsence = false, onFoundHrService = onFoundHrService)
                         }
                     }
                 }
 
                 override fun onServicesDiscovered(gatt: BluetoothGatt, status: Int) {
-                    if (!completed.compareAndSet(false, true)) return
+                    if (completed.get()) return
                     val hasHr = status == BluetoothGatt.GATT_SUCCESS &&
                         gatt.getService(BleCyclingSensorManager.HR_SERVICE_UUID)
                             ?.getCharacteristic(BleCyclingSensorManager.HR_MEASUREMENT_CHAR_UUID) != null
-                    finishProbe(gatt, deviceName, address, foundHr = hasHr, onFoundHrService = onFoundHrService)
+                    if (!hasHr && status == BluetoothGatt.GATT_SUCCESS && refreshedCache.compareAndSet(false, true)) {
+                        if (BleGattSupport.refreshDeviceCache(gatt)) {
+                            scope.launch {
+                                delay(300L)
+                                if (!completed.get() && BleGattSupport.hasConnectPermission(context)) {
+                                    runCatching { gatt.discoverServices() }
+                                }
+                            }
+                            return
+                        }
+                    }
+                    if (completed.compareAndSet(false, true)) {
+                        finishProbe(
+                            gatt = gatt,
+                            deviceName = deviceName,
+                            address = address,
+                            foundHr = hasHr,
+                            verifiedAbsence = (status == BluetoothGatt.GATT_SUCCESS && !hasHr),
+                            onFoundHrService = onFoundHrService
+                        )
+                    }
                 }
             }
 
@@ -92,7 +116,7 @@ internal class BleWearableProbe(
 
             delay(PROBE_TIMEOUT_MS)
             if (completed.compareAndSet(false, true)) {
-                finishProbe(activeProbeGatt, deviceName, address, foundHr = false, onFoundHrService = onFoundHrService)
+                finishProbe(activeProbeGatt, deviceName, address, foundHr = false, verifiedAbsence = false, onFoundHrService = onFoundHrService)
             }
         }
     }
@@ -100,8 +124,12 @@ internal class BleWearableProbe(
     fun cancel() {
         probeJob?.cancel()
         probeJob = null
-        BleGattSupport.disconnectAndClose(context, activeProbeGatt)
+        val gatt = activeProbeGatt
         activeProbeGatt = null
+        if (gatt != null) {
+            lastClosedAtMillis = System.currentTimeMillis()
+            BleGattSupport.disconnectAndClose(context, gatt)
+        }
     }
 
     private fun finishProbe(
@@ -109,8 +137,12 @@ internal class BleWearableProbe(
         deviceName: String,
         address: String,
         foundHr: Boolean,
+        verifiedAbsence: Boolean,
         onFoundHrService: (DiscoveredBleSensor) -> Unit
     ) {
+        if (gatt != null) {
+            lastClosedAtMillis = System.currentTimeMillis()
+        }
         BleGattSupport.disconnectAndClose(context, gatt)
         if (activeProbeGatt === gatt) activeProbeGatt = null
         scope.launch {
@@ -122,7 +154,7 @@ internal class BleWearableProbe(
                 if (sensorState.value.pairedHrSensor == null) {
                     onFoundHrService(DiscoveredBleSensor(name = deviceName, address = address, rssi = 0))
                 }
-            } else {
+            } else if (verifiedAbsence) {
                 sensorState.update {
                     it.copy(connectedWearableName = deviceName, connectedWearableNeedsHrBroadcast = true)
                 }

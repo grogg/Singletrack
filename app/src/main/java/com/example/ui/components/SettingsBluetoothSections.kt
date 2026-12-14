@@ -234,7 +234,11 @@ internal fun BluetoothSpeedCadenceSection(
             Text(
                 text = msg,
                 style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+                color = if (bleSensorState.connectionStatus == BleConnectionStatus.ERROR) {
+                    MaterialTheme.colorScheme.error
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                }
             )
         }
 
@@ -290,7 +294,7 @@ internal fun BluetoothHeartRateSection(
             !bleSensorState.connectedWearableName.isNullOrBlank()
         ) {
             Text(
-                text = "${bleSensorState.connectedWearableName} is connected to your phone, but live BLE HR (0x180D) is off. Enable 'Share heart rate' in Google Health / Fitbit, then tap Scan.",
+                text = "${bleSensorState.connectedWearableName} is connected to your phone, but its phone link isn't exposing live BLE HR (0x180D). Tap Scan to search for its Heart Rate broadcast, or toggle 'Share heart rate' off and back on in Google Health.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.primary
             )
@@ -405,7 +409,11 @@ internal fun BluetoothHeartRateSection(
             Text(
                 text = msg,
                 style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+                color = if (bleSensorState.hrConnectionStatus == BleConnectionStatus.ERROR) {
+                    MaterialTheme.colorScheme.error
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                }
             )
         }
 

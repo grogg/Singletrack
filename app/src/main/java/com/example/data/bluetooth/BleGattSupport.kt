@@ -16,6 +16,8 @@ import android.bluetooth.le.ScanResult
 import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import androidx.core.content.ContextCompat
 import com.example.domain.model.DiscoveredBleSensor
 import java.util.Locale
@@ -53,6 +55,8 @@ internal object BleGattSupport {
     private const val GATT_REMOTE_TERMINATED = 19
     private const val GATT_LOCAL_TERMINATED = 22
     private const val GATT_FAIL_ESTABLISH = 62
+
+    private val mainHandler by lazy { Handler(Looper.getMainLooper()) }
 
     private val WEARABLE_HR_KEYWORDS = listOf(
         "fitbit", "pixel watch", "garmin", "polar", "wahoo", "coros",
@@ -209,18 +213,35 @@ internal object BleGattSupport {
     fun connectGattCompat(
         context: Context,
         device: BluetoothDevice,
-        callback: BluetoothGattCallback
+        callback: BluetoothGattCallback,
+        autoConnect: Boolean = false,
+        transport: Int = BluetoothDevice.TRANSPORT_LE
     ): BluetoothGatt? {
         return if (Build.VERSION.SDK_INT >= 37) {
             val settings = BluetoothGattConnectionSettings.Builder()
-                .setTransport(BluetoothDevice.TRANSPORT_LE)
-                .setAutoConnectEnabled(false)
+                .setTransport(transport)
+                .setAutoConnectEnabled(autoConnect)
                 .build()
             device.connectGatt(settings, context.mainExecutor, callback)
         } else {
             @Suppress("DEPRECATION")
-            device.connectGatt(context, false, callback, BluetoothDevice.TRANSPORT_LE)
+            device.connectGatt(
+                context,
+                autoConnect,
+                callback,
+                transport,
+                BluetoothDevice.PHY_LE_1M_MASK,
+                mainHandler
+            )
         }
+    }
+
+    fun refreshDeviceCache(gatt: BluetoothGatt?): Boolean {
+        if (gatt == null) return false
+        return runCatching {
+            val method = gatt.javaClass.getMethod("refresh")
+            method.invoke(gatt) as? Boolean ?: false
+        }.getOrDefault(false)
     }
 
     @SuppressLint("MissingPermission")

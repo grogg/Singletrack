@@ -34,10 +34,15 @@ internal class BleGattSessionBridge(
     private val onStartWatchdog: (BleSensorKind) -> Unit,
     private val onChannelDisconnected: (BleSensorKind, Int, Int, String) -> Unit,
     onPacketReceived: (BleSensorKind, UUID, ByteArray) -> Unit,
-    private val onPairedAddressResolved: (BleSensorKind, String, String) -> Unit = { _, _, _ -> }
+    private val onPairedAddressResolved: (BleSensorKind, String, String) -> Unit = { _, _, _ -> },
+    private val lastExternalGattClosedAtProvider: () -> Long = { 0L }
 ) {
+    @Volatile
     private var activeCscGatt: BluetoothGatt? = null
+    @Volatile
     private var activeHrGatt: BluetoothGatt? = null
+    @Volatile
+    private var lastGattClosedAtMillis: Long = 0L
     private var cscConnectJob: Job? = null
     private var hrConnectJob: Job? = null
     private var cscConnectTimeoutJob: Job? = null
@@ -121,8 +126,16 @@ internal class BleGattSessionBridge(
         updateConnectionState(kind, BleConnectionStatus.CONNECTING, "Connecting to $name…")
 
         val job = scope.launch {
-            if (stoppedScan || hadOpenGatt) {
-                delay(GATT_SETTLE_DELAY_MS)
+            val now = System.currentTimeMillis()
+            val sinceStop = now - scanCoordinator.lastScanStoppedAtMillis
+            val sinceClose = now - maxOf(lastGattClosedAtMillis, lastExternalGattClosedAtProvider())
+            val remainingSettle = maxOf(
+                if (stoppedScan || hadOpenGatt) GATT_SETTLE_DELAY_MS else 0L,
+                if (sinceStop in 0..GATT_SETTLE_DELAY_MS) GATT_SETTLE_DELAY_MS - sinceStop else 0L,
+                if (sinceClose in 0..GATT_SETTLE_DELAY_MS) GATT_SETTLE_DELAY_MS - sinceClose else 0L
+            )
+            if (remainingSettle > 0L) {
+                delay(remainingSettle)
             }
             attemptConnect(kind, address, name, attempt = 0, allowFallbackScan = (kind == BleSensorKind.HR), gen = gen)
         }
@@ -139,6 +152,9 @@ internal class BleGattSessionBridge(
         }
         val gatt = getActiveGatt(kind)
         setActiveGatt(kind, null)
+        if (gatt != null) {
+            lastGattClosedAtMillis = System.currentTimeMillis()
+        }
         BleGattSupport.disconnectAndClose(context, gatt)
     }
 
@@ -172,9 +188,25 @@ internal class BleGattSessionBridge(
         val statusMsg = if (attempt == 0) "Connecting to $name…" else "Retrying $name…"
         updateConnectionState(kind, BleConnectionStatus.CONNECTING, statusMsg)
 
+        val useAutoConnect = attempt > 0 && (
+            device.bondState == BluetoothDevice.BOND_BONDED ||
+                device.type == BluetoothDevice.DEVICE_TYPE_DUAL
+            )
+        val transport = if (attempt > 0 && device.type == BluetoothDevice.DEVICE_TYPE_DUAL) {
+            BluetoothDevice.TRANSPORT_AUTO
+        } else {
+            BluetoothDevice.TRANSPORT_LE
+        }
+
         val callback = callbackFactory.create(kind, address, name, attempt, allowFallbackScan, gen)
         val gatt = try {
-            BleGattSupport.connectGattCompat(context, device, callback)
+            BleGattSupport.connectGattCompat(
+                context = context,
+                device = device,
+                callback = callback,
+                autoConnect = useAutoConnect,
+                transport = transport
+            )
         } catch (_: SecurityException) {
             updateConnectionState(kind, BleConnectionStatus.ERROR, "Bluetooth Connect permission required.")
             return

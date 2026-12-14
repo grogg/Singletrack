@@ -79,7 +79,8 @@ class BleCyclingSensorManager(private val context: Context) {
         onStartWatchdog = ::startStaleWatchdog,
         onChannelDisconnected = ::onChannelDisconnected,
         onPacketReceived = ::dispatchPacket,
-        onPairedAddressResolved = ::handleResolvedSensorAddress
+        onPairedAddressResolved = ::handleResolvedSensorAddress,
+        lastExternalGattClosedAtProvider = { wearableProbe.lastClosedAtMillis }
     )
 
     private val wearableProbe = BleWearableProbe(
