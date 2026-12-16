@@ -15,7 +15,6 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Sync
-import androidx.compose.material.icons.filled.Watch
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
@@ -50,8 +49,7 @@ internal fun GoogleFitSyncSection(
     onOpenGoogleFit: () -> Unit,
     onToggleAutoSync: (Boolean) -> Unit,
     onToggleUseHealthConnectData: (Boolean) -> Unit = {},
-    onRefreshHealthSnapshot: () -> Unit = {},
-    onOpenHealthConnectImport: () -> Unit = {}
+    onRefreshHealthSnapshot: () -> Unit = {}
 ) {
     val isConnectedAny = healthConnectStatus.permissionsGranted || healthConnectStatus.readPermissionsGranted
 
@@ -72,11 +70,11 @@ internal fun GoogleFitSyncSection(
             Text(
                 text = when {
                     healthConnectStatus.permissionsGranted && healthConnectStatus.readPermissionsGranted ->
-                        "Health Connect (Sync & Connected Devices)"
+                        "Health Connect (Sync & HR)"
                     healthConnectStatus.permissionsGranted ->
                         "Health Connect (Write Active)"
                     healthConnectStatus.readPermissionsGranted ->
-                        "Health Connect (Device Read Active)"
+                        "Health Connect (HR Read Active)"
                     healthConnectStatus.availability == HealthConnectAvailability.UPDATE_REQUIRED ->
                         "Health Connect (Update Required)"
                     healthConnectStatus.availability == HealthConnectAvailability.UNAVAILABLE ->
@@ -90,13 +88,13 @@ internal fun GoogleFitSyncSection(
         Text(
             text = when {
                 healthConnectStatus.availability == HealthConnectAvailability.UPDATE_REQUIRED ->
-                    "Install or update Health Connect from Google Play to sync rides and read heart rate or fitness metrics from Fitbit and watches."
+                    "Install or update Health Connect from Google Play to sync rides and read heart rate from Fitbit and watches."
                 healthConnectStatus.availability == HealthConnectAvailability.UNAVAILABLE ->
                     "Health Connect is unavailable on this device. Rides are saved locally and can be exported to GPX anytime."
                 isConnectedAny ->
-                    "Sync finished rides to Health Connect and read heart rate, resting HR, calories, cadence, power, and workouts from connected devices like Fitbit and Wear OS."
+                    "Sync finished rides to Health Connect and read heart rate from connected devices like Fitbit and Wear OS."
                 else ->
-                    "Connect Health Connect to sync rides out and pull heart rate, calories, steps, and workouts from Fitbit, Google Fit, and Wear OS devices."
+                    "Connect Health Connect to sync rides out and read heart rate from Fitbit, Google Fit, and Wear OS devices."
             },
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -117,8 +115,8 @@ internal fun GoogleFitSyncSection(
 
                 if (healthConnectStatus.readPermissionsGranted) {
                     SettingsToggleCard(
-                        title = "Use connected device HR & metrics",
-                        subtitle = "Read live fallback HR, calories, cadence, and power from Fitbit or watch data in Health Connect.",
+                        title = "Use connected device heart rate",
+                        subtitle = "Read live fallback and post-ride heart rate from Fitbit or watch data in Health Connect.",
                         checked = useHealthConnectData,
                         onCheckedChange = onToggleUseHealthConnectData,
                         containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f),
@@ -129,8 +127,7 @@ internal fun GoogleFitSyncSection(
                         ConnectedHealthSnapshotCard(
                             snapshot = connectedHealthSnapshot,
                             isLoading = isLoadingHealthData,
-                            onRefresh = onRefreshHealthSnapshot,
-                            onImportRides = onOpenHealthConnectImport
+                            onRefresh = onRefreshHealthSnapshot
                         )
                     }
                 } else {
@@ -144,7 +141,7 @@ internal fun GoogleFitSyncSection(
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
                             if (healthConnectStatus.permissionsGranted) {
-                                "Grant Device Data Access (Fitbit / Watch)"
+                                "Grant Heart Rate Access (Fitbit / Watch)"
                             } else {
                                 "Connect Health Connect (Fitbit & Fit)"
                             }
@@ -242,8 +239,7 @@ private fun SettingsToggleCard(
 private fun ConnectedHealthSnapshotCard(
     snapshot: ConnectedHealthSnapshot,
     isLoading: Boolean,
-    onRefresh: () -> Unit,
-    onImportRides: () -> Unit
+    onRefresh: () -> Unit
 ) {
     Surface(
         shape = RoundedCornerShape(14.dp),
@@ -273,7 +269,7 @@ private fun ConnectedHealthSnapshotCard(
                         modifier = Modifier.size(16.dp)
                     )
                     Text(
-                        text = "Connected Device Snapshot",
+                        text = "Connected Heart Rate Snapshot",
                         style = MaterialTheme.typography.labelLarge
                     )
                 }
@@ -298,85 +294,46 @@ private fun ConnectedHealthSnapshotCard(
                         overflow = TextOverflow.Ellipsis
                     )
                 }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    snapshot.latestHeartRateBpm?.let { hr ->
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("Latest HR", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                snapshot.latestHeartRateBpm?.let { hr ->
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        Text(
+                            text = "Latest HR",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Text(
+                            text = "$hr bpm",
+                            style = MaterialTheme.typography.titleSmall
+                        )
+                        snapshot.latestHeartRateSource?.let { src ->
                             Text(
-                                text = "$hr bpm",
-                                style = MaterialTheme.typography.titleSmall
+                                text = src,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
-                            snapshot.latestHeartRateSource?.let { src ->
-                                Text(
-                                    text = src,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                        }
-                    }
-                    snapshot.restingHeartRateBpm?.let { rhr ->
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("Resting HR", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            Text("$rhr bpm", style = MaterialTheme.typography.titleSmall)
-                        }
-                    }
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    snapshot.todayActiveCaloriesKcal?.let { kcal ->
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("Today Active", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            Text("$kcal kcal", style = MaterialTheme.typography.titleSmall)
-                        }
-                    }
-                    snapshot.todaySteps?.let { steps ->
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("Today Steps", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            Text("$steps", style = MaterialTheme.typography.titleSmall)
                         }
                     }
                 }
             } else {
                 Text(
-                    text = "No external Fitbit or wearable records synced in the last 24 hours yet.",
+                    text = "No external Fitbit or wearable heart rate synced in the last 24 hours yet.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            OutlinedButton(
+                onClick = onRefresh,
+                enabled = !isLoading,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("refresh_health_snapshot_button")
             ) {
-                OutlinedButton(
-                    onClick = onRefresh,
-                    enabled = !isLoading,
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("refresh_health_snapshot_button")
-                ) {
-                    Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text("Refresh")
-                }
-                FilledTonalButton(
-                    onClick = onImportRides,
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("settings_import_health_rides_button")
-                ) {
-                    Icon(Icons.Filled.Watch, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text("Import Rides")
-                }
+                Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("Refresh Heart Rate")
             }
         }
     }

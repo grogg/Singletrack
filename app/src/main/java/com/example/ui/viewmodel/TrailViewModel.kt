@@ -9,7 +9,6 @@ import com.example.data.audio.AndroidVoiceCueSpeaker
 import com.example.data.audio.VoiceCueAlertEngine
 import com.example.data.audio.VoiceCueSpeaker
 import com.example.data.bluetooth.BleCyclingSensorManager
-import com.example.data.health.ExternalHealthRideSummary
 import com.example.data.health.HealthConnectSyncManager
 import com.example.data.local.AppPreferences
 import com.example.data.local.GpxTrackStorage
@@ -468,11 +467,6 @@ class TrailViewModel(application: Application) : AndroidViewModel(application) {
     fun setUseHealthConnectData(enabled: Boolean) = healthRideController.setUseHealthConnectData(enabled)
     fun refreshConnectedHealthSnapshot() = healthRideController.refreshConnectedSnapshot()
     fun pullHealthDataForRide(ride: RecordedRide) = healthRideController.pullHealthDataForRide(ride)
-    fun openHealthConnectWorkoutsDialog() = healthRideController.openWorkoutsImport()
-    fun closeHealthConnectWorkoutsDialog() = healthRideController.closeWorkoutsImport()
-    fun loadExternalHealthSessions() = healthRideController.loadExternalCyclingSessions()
-    fun importExternalHealthSession(summary: ExternalHealthRideSummary) =
-        healthRideController.importExternalCyclingSession(summary)
 
     fun syncRideToHealthConnect(ride: RecordedRide) = rideController.syncRideToHealthConnect(ride)
     fun setRideArchived(ride: RecordedRide, archived: Boolean) = rideController.setRideArchived(ride, archived)

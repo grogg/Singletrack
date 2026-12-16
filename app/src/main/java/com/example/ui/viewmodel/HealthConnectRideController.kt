@@ -3,9 +3,7 @@ package com.example.ui.viewmodel
 import com.example.data.bluetooth.BleCyclingSensorManager
 import com.example.data.bluetooth.HrSensorReading
 import com.example.data.health.ConnectedHealthSnapshot
-import com.example.data.health.ExternalHealthRideSummary
 import com.example.data.health.HealthConnectSyncManager
-import com.example.data.health.HealthRideMerger
 import com.example.data.local.AppPreferences
 import com.example.data.repository.RideRepository
 import com.example.domain.model.RecordedRide
@@ -206,23 +204,18 @@ internal class HealthConnectRideController(
                 if (enriched != ride) {
                     rideRepository.saveRide(enriched)
                     val source = enriched.healthDataSourceLabel ?: "Health Connect"
-                    val details = buildList {
-                        enriched.avgHeartRateBpm?.let { add("HR $it bpm") }
-                        enriched.activeCaloriesKcal?.let { add("$it kcal") }
-                        enriched.avgCadenceRpm?.let { add("$it rpm") }
-                        enriched.avgPowerWatts?.let { add("$it W") }
-                    }.joinToString(", ")
-                    val msg = if (details.isNotEmpty()) {
-                        "Imported $details from $source"
+                    val hrDetail = enriched.avgHeartRateBpm?.let { "HR $it bpm" }
+                    val msg = if (hrDetail != null) {
+                        "Imported $hrDetail from $source"
                     } else {
-                        "Updated ride with Health Connect data from $source"
+                        "Updated ride with Health Connect heart rate from $source"
                     }
                     uiState.update { it.copy(enrichingRideId = null, snackbarMessage = msg) }
                 } else {
                     uiState.update {
                         it.copy(
                             enrichingRideId = null,
-                            snackbarMessage = "No new Fitbit or connected device metrics found for this ride window."
+                            snackbarMessage = "No new Fitbit or connected device heart rate found for this ride window."
                         )
                     }
                 }
@@ -237,81 +230,16 @@ internal class HealthConnectRideController(
         }
     }
 
-    fun openWorkoutsImport() {
-        uiState.update { it.copy(showHealthConnectWorkoutsDialog = true) }
-        loadExternalCyclingSessions()
-    }
-
-    fun closeWorkoutsImport() {
-        uiState.update { it.copy(showHealthConnectWorkoutsDialog = false) }
-    }
-
-    fun loadExternalCyclingSessions() {
-        scope.launch {
-            uiState.update { it.copy(isLoadingExternalHealthSessions = true) }
-            val result = healthConnectSyncManager.readExternalCyclingSessions(daysBack = 30L)
-            result.onSuccess { sessions ->
-                uiState.update {
-                    it.copy(
-                        externalHealthSessions = sessions,
-                        isLoadingExternalHealthSessions = false
-                    )
-                }
-            }.onFailure { err ->
-                uiState.update {
-                    it.copy(
-                        isLoadingExternalHealthSessions = false,
-                        snackbarMessage = "Could not load connected workouts: ${err.localizedMessage ?: "Error"}"
-                    )
-                }
-            }
-        }
-    }
-
-    fun importExternalCyclingSession(summary: ExternalHealthRideSummary) {
-        scope.launch {
-            uiState.update { it.copy(importingHealthSessionId = summary.sessionId) }
-            val candidateId = "hc_${summary.sessionId}"
-            val existingIds = rideRepository.getAllSavedRideIds().toHashSet()
-            if (existingIds.contains(candidateId)) {
-                uiState.update {
-                    it.copy(
-                        importingHealthSessionId = null,
-                        snackbarMessage = "\"${summary.title}\" is already saved in Singletrack."
-                    )
-                }
-                return@launch
-            }
-
-            val matchedTrail = if (summary.routePoints.isNotEmpty()) {
-                val offlineCandidates = rideRepository.getOfflineTrailsNearRoute(summary.routePoints)
-                val allCandidates = (uiState.value.trails + offlineCandidates).distinctBy { it.osmKey }
-                RideTrailMatcher.matchTrailNames(summary.routePoints, allCandidates)
-            } else {
-                null
-            }
-
-            val rideToSave = HealthRideMerger.toRecordedRide(summary, matchedTrailName = matchedTrail)
-            rideRepository.saveRide(rideToSave)
-            uiState.update {
-                it.copy(
-                    importingHealthSessionId = null,
-                    snackbarMessage = "Imported \"${rideToSave.title}\" from ${summary.sourceLabel}"
-                )
-            }
-        }
-    }
-
     fun onPermissionsResult(granted: Set<String>) {
         val hasWrite = granted.containsAll(HealthConnectSyncManager.CORE_PERMISSIONS)
         val hasRead = granted.any { it in HealthConnectSyncManager.CORE_READ_PERMISSIONS }
         val message = when {
             hasWrite && hasRead ->
-                "Health Connect connected! Rides can sync out and read HR & metrics from Fitbit and watches."
+                "Health Connect connected! Rides can sync out and read heart rate from Fitbit and watches."
             hasWrite ->
-                "Health Connect write access granted. Grant read access anytime to import HR & watch data."
+                "Health Connect write access granted. Grant heart rate read access anytime to import HR."
             hasRead ->
-                "Health Connect read access granted for heart rate and connected device metrics."
+                "Health Connect heart rate read access granted for connected devices."
             else ->
                 "Health Connect permissions were not granted."
         }

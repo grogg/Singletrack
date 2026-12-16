@@ -81,7 +81,6 @@ fun UnitSettingsDialog(
     onToggleAutoSync: (Boolean) -> Unit = {},
     onToggleUseHealthConnectData: (Boolean) -> Unit = {},
     onRefreshHealthSnapshot: () -> Unit = {},
-    onOpenHealthConnectImport: () -> Unit = {},
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
@@ -192,8 +191,7 @@ fun UnitSettingsDialog(
                         onOpenGoogleFit = onOpenGoogleFit,
                         onToggleAutoSync = onToggleAutoSync,
                         onToggleUseHealthConnectData = onToggleUseHealthConnectData,
-                        onRefreshHealthSnapshot = onRefreshHealthSnapshot,
-                        onOpenHealthConnectImport = onOpenHealthConnectImport
+                        onRefreshHealthSnapshot = onRefreshHealthSnapshot
                     )
 
                     HorizontalDivider()

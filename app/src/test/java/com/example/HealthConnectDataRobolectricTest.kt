@@ -5,19 +5,17 @@ import android.content.pm.PackageManager
 import android.os.Build
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.test.assertIsDisplayed
-import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
-import androidx.compose.ui.test.performScrollToNode
 import androidx.test.core.app.ApplicationProvider
 import com.example.data.health.ConnectedHealthSnapshot
-import com.example.data.health.ExternalHealthRideSummary
 import com.example.data.health.HealthConnectAvailability
 import com.example.data.health.HealthConnectRideEnrichment
 import com.example.data.health.HealthConnectStatus
+import com.example.data.health.HealthConnectSyncManager
 import com.example.data.health.HealthHeartRatePoint
 import com.example.data.health.HealthRideMerger
 import com.example.data.local.AppPreferences
@@ -31,7 +29,6 @@ import com.example.domain.model.MeasurementUnit
 import com.example.domain.model.PairedHrSensor
 import com.example.domain.model.RecordedRide
 import com.example.domain.model.RideSample
-import com.example.ui.components.HealthConnectWorkoutsDialog
 import com.example.ui.components.UnitSettingsDialog
 import com.example.ui.screens.LiveRideCockpitScreen
 import com.example.ui.screens.RideDetailScreen
@@ -73,7 +70,7 @@ class HealthConnectDataRobolectricTest {
     }
 
     @Test
-    fun `mergeEnrichment attaches external HR samples preserves BLE HR and populates calories power and source`() {
+    fun `mergeEnrichment attaches external HR samples preserves BLE HR and sets attribution`() {
         val baseStart = 1_700_000_000_000L
         val ride = RecordedRide(
             id = "local-ride-1",
@@ -100,11 +97,6 @@ class HealthConnectDataRobolectricTest {
             ),
             avgHeartRateBpm = 158,
             maxHeartRateBpm = 171,
-            activeCaloriesKcal = 310,
-            avgCadenceRpm = 78,
-            maxCadenceRpm = 102,
-            avgPowerWatts = 215,
-            maxPowerWatts = 480,
             sourceLabels = listOf("Fitbit (Fitbit Air)", "Fitbit (Fitbit Air)")
         )
 
@@ -113,46 +105,7 @@ class HealthConnectDataRobolectricTest {
         assertEquals(164, merged.samples[1].heartRateBpm)
         assertEquals(158, merged.avgHeartRateBpm)
         assertEquals(171, merged.maxHeartRateBpm)
-        assertEquals(310, merged.activeCaloriesKcal)
-        assertEquals(78, merged.avgCadenceRpm)
-        assertEquals(102, merged.maxCadenceRpm)
-        assertEquals(215, merged.avgPowerWatts)
-        assertEquals(480, merged.maxPowerWatts)
         assertEquals("Fitbit (Fitbit Air)", merged.healthDataSourceLabel)
-    }
-
-    @Test
-    fun `toRecordedRide maps external health summary with matched trail name`() {
-        val summary = ExternalHealthRideSummary(
-            sessionId = "ext-99",
-            title = "Morning MTB",
-            startTimeMillis = 1_700_000_000_000L,
-            endTimeMillis = 1_700_003_600_000L,
-            durationSeconds = 3600L,
-            distanceMiles = 9.8,
-            avgSpeedMph = 9.8,
-            maxSpeedMph = 21.4,
-            elevationGainFeet = 980.0,
-            activeCaloriesKcal = 540,
-            avgHeartRateBpm = 149,
-            maxHeartRateBpm = 178,
-            avgCadenceRpm = 74,
-            maxCadenceRpm = 96,
-            avgPowerWatts = 195,
-            maxPowerWatts = 410,
-            routePoints = listOf(GeoPoint(38.57, -109.55), GeoPoint(38.58, -109.54)),
-            sourceLabel = "Fitbit (Fitbit Air)"
-        )
-
-        val mapped = HealthRideMerger.toRecordedRide(summary, matchedTrailName = "Amasa Back")
-        assertEquals("hc_ext-99", mapped.id)
-        assertEquals("Amasa Back Ride", mapped.title)
-        assertEquals("Amasa Back", mapped.trailName)
-        assertEquals(540, mapped.activeCaloriesKcal)
-        assertEquals(195, mapped.avgPowerWatts)
-        assertEquals(410, mapped.maxPowerWatts)
-        assertEquals("Fitbit (Fitbit Air)", mapped.healthDataSourceLabel)
-        assertTrue(mapped.syncedToHealthConnect)
     }
 
     @Test
@@ -200,7 +153,7 @@ class HealthConnectDataRobolectricTest {
     }
 
     @Test
-    fun `manifest declares health connect read permissions without QUERY_ALL_PACKAGES`() {
+    fun `manifest and sync manager only collect HR from health connect`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         @Suppress("DEPRECATION")
         val pkgInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -213,11 +166,18 @@ class HealthConnectDataRobolectricTest {
         }
         val requested = pkgInfo.requestedPermissions?.toSet().orEmpty()
         assertTrue(requested.contains("android.permission.health.READ_HEART_RATE"))
-        assertTrue(requested.contains("android.permission.health.READ_EXERCISE"))
-        assertTrue(requested.contains("android.permission.health.READ_ACTIVE_CALORIES_BURNED"))
-        assertTrue(requested.contains("android.permission.health.READ_POWER"))
-        assertTrue(requested.contains("android.permission.health.READ_STEPS"))
+        val healthReadPerms = requested.filter { it.startsWith("android.permission.health.READ_") }
+        assertEquals(listOf("android.permission.health.READ_HEART_RATE"), healthReadPerms)
         assertFalse(requested.contains("android.permission.QUERY_ALL_PACKAGES"))
+
+        assertEquals(
+            setOf("android.permission.health.READ_HEART_RATE"),
+            HealthConnectSyncManager.READ_PERMISSIONS
+        )
+        assertEquals(
+            setOf("android.permission.health.READ_HEART_RATE"),
+            HealthConnectSyncManager.CORE_READ_PERMISSIONS
+        )
     }
 
     @Test
@@ -231,9 +191,9 @@ class HealthConnectDataRobolectricTest {
     }
 
     @Test
-    fun `settings dialog renders connected health snapshot toggles and import button`() {
+    fun `settings dialog renders connected HR snapshot toggle and refresh button`() {
         val toggledUseHealth = mutableListOf<Boolean>()
-        var importClicked = false
+        var refreshClicked = false
 
         composeRule.setContent {
             SingletrackTheme {
@@ -244,8 +204,7 @@ class HealthConnectDataRobolectricTest {
                         availability = HealthConnectAvailability.AVAILABLE,
                         permissionsGranted = true,
                         readPermissionsGranted = true,
-                        hasHeartRateRead = true,
-                        hasExerciseRead = true
+                        hasHeartRateRead = true
                     ),
                     autoSyncEnabled = true,
                     useHealthConnectData = true,
@@ -253,13 +212,10 @@ class HealthConnectDataRobolectricTest {
                         latestHeartRateBpm = 146,
                         latestHeartRateTimeMillis = 1_700_000_000_000L,
                         latestHeartRateSource = "Fitbit (Fitbit Air)",
-                        restingHeartRateBpm = 62,
-                        todayActiveCaloriesKcal = 480,
-                        todaySteps = 7420L,
                         connectedSources = listOf("Fitbit (Fitbit Air)")
                     ),
                     onToggleUseHealthConnectData = { toggledUseHealth.add(it) },
-                    onOpenHealthConnectImport = { importClicked = true },
+                    onRefreshHealthSnapshot = { refreshClicked = true },
                     onDismiss = {}
                 )
             }
@@ -267,63 +223,13 @@ class HealthConnectDataRobolectricTest {
 
         composeRule.onNodeWithTag("connected_health_snapshot_card").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithText("146 bpm").assertIsDisplayed()
-        composeRule.onNodeWithText("62 bpm").assertIsDisplayed()
-        composeRule.onNodeWithText("480 kcal").assertIsDisplayed()
+        composeRule.onNodeWithText("Fitbit (Fitbit Air)").assertIsDisplayed()
 
         composeRule.onNodeWithTag("use_health_connect_data_switch").performScrollTo().performClick()
         assertEquals(listOf(false), toggledUseHealth)
 
-        composeRule.onNodeWithTag("settings_import_health_rides_button").performScrollTo().performClick()
-        assertTrue(importClicked)
-    }
-
-    @Test
-    fun `health connect workouts dialog displays imported status and imports new session`() {
-        val importedSession = ExternalHealthRideSummary(
-            sessionId = "s-imported",
-            title = "Already Imported Loop",
-            startTimeMillis = 1_700_000_000_000L,
-            endTimeMillis = 1_700_001_800_000L,
-            durationSeconds = 1800L,
-            distanceMiles = 6.2,
-            avgSpeedMph = 12.4,
-            maxSpeedMph = 20.0,
-            elevationGainFeet = 400.0,
-            avgHeartRateBpm = 144,
-            sourceLabel = "Fitbit (Fitbit Air)"
-        )
-        val newSession = importedSession.copy(
-            sessionId = "s-new",
-            title = "Fitbit Canyon Shred",
-            activeCaloriesKcal = 415
-        )
-        var importedTarget: ExternalHealthRideSummary? = null
-
-        composeRule.setContent {
-            SingletrackTheme {
-                HealthConnectWorkoutsDialog(
-                    sessions = listOf(importedSession, newSession),
-                    importedRideIds = setOf("hc_s-imported"),
-                    measurementUnit = MeasurementUnit.IMPERIAL,
-                    isLoading = false,
-                    importingSessionId = null,
-                    hasReadPermission = true,
-                    onRefresh = {},
-                    onImportSession = { importedTarget = it },
-                    onGrantPermissions = {},
-                    onOpenHealthConnectSettings = {},
-                    onDismiss = {}
-                )
-            }
-        }
-
-        composeRule.onNodeWithTag("health_connect_workouts_dialog").assertIsDisplayed()
-        composeRule.onNodeWithText("Already imported").assertIsDisplayed()
-        composeRule.onNodeWithTag("health_workouts_list")
-            .performScrollToNode(hasTestTag("import_external_workout_s-new"))
-        composeRule.onNodeWithTag("import_external_workout_s-new").performClick()
-        composeRule.waitForIdle()
-        assertEquals("s-new", importedTarget?.sessionId)
+        composeRule.onNodeWithTag("refresh_health_snapshot_button").performScrollTo().performClick()
+        assertTrue(refreshClicked)
     }
 
     @Test

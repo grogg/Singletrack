@@ -2,10 +2,8 @@ package com.example.data.health
 
 import android.content.Context
 import androidx.health.connect.client.HealthConnectClient
-import androidx.health.connect.client.aggregate.AggregationResult
 import androidx.health.connect.client.records.Record
 import androidx.health.connect.client.records.metadata.Metadata
-import androidx.health.connect.client.request.AggregateRequest
 import androidx.health.connect.client.request.ReadRecordsRequest
 import androidx.health.connect.client.time.TimeRangeFilter
 import kotlinx.coroutines.CancellationException
@@ -15,32 +13,6 @@ import kotlin.reflect.KClass
 internal class HealthConnectRecordSupport(private val context: Context) {
 
     private val appLabelCache = ConcurrentHashMap<String, String>()
-
-    suspend fun safeAggregate(
-        client: HealthConnectClient,
-        request: AggregateRequest
-    ): AggregationResult? {
-        return try {
-            client.aggregate(request)
-        } catch (ce: CancellationException) {
-            throw ce
-        } catch (_: Exception) {
-            null
-        }
-    }
-
-    fun extractExternalOrigins(result: AggregationResult?): Set<String> {
-        if (result == null) return emptySet()
-        val origins = result.dataOrigins
-        if (origins.isEmpty()) return emptySet()
-        val labels = linkedSetOf<String>()
-        for (origin in origins) {
-            if (origin.packageName != context.packageName) {
-                labels.add(resolvePackageAppName(origin.packageName) ?: origin.packageName)
-            }
-        }
-        return labels
-    }
 
     suspend fun <T : Record> readExternalRecords(
         client: HealthConnectClient,

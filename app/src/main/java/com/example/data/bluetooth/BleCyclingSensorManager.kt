@@ -361,14 +361,17 @@ class BleCyclingSensorManager(private val context: Context) {
 
         when (kind) {
             BleSensorKind.CSC -> {
-                cscWatchdogJob?.cancel(); cscWatchdogJob = null
-                lastWheelPacketAtMillis = 0L; lastCrankPacketAtMillis = 0L
+                cscWatchdogJob?.cancel()
+                cscWatchdogJob = null
+                lastWheelPacketAtMillis = 0L
+                lastCrankPacketAtMillis = 0L
                 _sensorState.update {
                     it.copy(connectionStatus = targetStatus, liveSpeedMph = null, liveCadenceRpm = null, statusMessage = message)
                 }
             }
             BleSensorKind.HR -> {
-                hrWatchdogJob?.cancel(); hrWatchdogJob = null
+                hrWatchdogJob?.cancel()
+                hrWatchdogJob = null
                 lastHrPacketAtMillis = 0L
                 _sensorState.update {
                     it.copy(hrConnectionStatus = targetStatus, liveHeartRateBpm = null, hrStatusMessage = message)

@@ -8,12 +8,10 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.SideEffect
-import androidx.compose.runtime.remember
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.core.view.WindowCompat
 import com.example.ui.components.FormatUtils
-import com.example.ui.components.HealthConnectWorkoutsDialog
 import com.example.ui.components.LocationPickerSheet
 import com.example.ui.components.UnitSettingsDialog
 import com.example.ui.viewmodel.MainUiState
@@ -127,40 +125,11 @@ internal fun SingletrackModals(
             onToggleAutoSync = viewModel::setAutoSyncToHealthConnect,
             onToggleUseHealthConnectData = viewModel::setUseHealthConnectData,
             onRefreshHealthSnapshot = viewModel::refreshConnectedHealthSnapshot,
-            onOpenHealthConnectImport = {
-                onDismissSettings()
-                viewModel.openHealthConnectWorkoutsDialog()
-            },
             onDismiss = {
                 viewModel.stopBleSensorScan()
                 viewModel.stopBleHrScan()
                 onDismissSettings()
             }
-        )
-    }
-
-    if (state.showHealthConnectWorkoutsDialog) {
-        val importedRideIds = remember(state.recordedRides, state.archivedRides) {
-            (state.recordedRides + state.archivedRides).map { it.id }.toHashSet()
-        }
-        HealthConnectWorkoutsDialog(
-            sessions = state.externalHealthSessions,
-            importedRideIds = importedRideIds,
-            measurementUnit = state.measurementUnit,
-            isLoading = state.isLoadingExternalHealthSessions,
-            importingSessionId = state.importingHealthSessionId,
-            hasReadPermission = state.healthConnectStatus.readPermissionsGranted,
-            onRefresh = viewModel::loadExternalHealthSessions,
-            onImportSession = viewModel::importExternalHealthSession,
-            onGrantPermissions = onConnectHealthConnect,
-            onOpenHealthConnectSettings = {
-                runCatching {
-                    context.startActivity(
-                        viewModel.healthConnectSyncManager.buildOpenHealthConnectSettingsIntent()
-                    )
-                }
-            },
-            onDismiss = viewModel::closeHealthConnectWorkoutsDialog
         )
     }
 }

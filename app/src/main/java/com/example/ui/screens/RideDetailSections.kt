@@ -455,9 +455,9 @@ internal fun RideDetailExportSyncActions(
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(
                     when {
-                        isEnrichingHealthData -> "Importing Device Health Data…"
-                        hasHealthReadPermission -> "Pull HR & Device Health Data"
-                        else -> "Connect Fitbit / Watch Health Data"
+                        isEnrichingHealthData -> "Importing Heart Rate…"
+                        hasHealthReadPermission -> "Pull Heart Rate from Health Connect"
+                        else -> "Connect Health Connect Heart Rate"
                     }
                 )
             }

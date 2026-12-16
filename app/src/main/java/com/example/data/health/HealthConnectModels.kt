@@ -18,8 +18,7 @@ data class HealthConnectStatus(
     val availability: HealthConnectAvailability,
     val permissionsGranted: Boolean,
     val readPermissionsGranted: Boolean = false,
-    val hasHeartRateRead: Boolean = false,
-    val hasExerciseRead: Boolean = false
+    val hasHeartRateRead: Boolean = false
 )
 
 @Immutable
@@ -27,18 +26,11 @@ data class ConnectedHealthSnapshot(
     val latestHeartRateBpm: Int? = null,
     val latestHeartRateTimeMillis: Long? = null,
     val latestHeartRateSource: String? = null,
-    val restingHeartRateBpm: Int? = null,
-    val todayActiveCaloriesKcal: Int? = null,
-    val todaySteps: Long? = null,
     val connectedSources: List<String> = emptyList(),
     val lastSyncedMillis: Long? = null
 ) {
     val hasAnyData: Boolean
-        get() = latestHeartRateBpm != null ||
-            restingHeartRateBpm != null ||
-            todayActiveCaloriesKcal != null ||
-            todaySteps != null ||
-            connectedSources.isNotEmpty()
+        get() = latestHeartRateBpm != null || connectedSources.isNotEmpty()
 }
 
 data class HealthHeartRatePoint(
@@ -51,43 +43,11 @@ data class HealthConnectRideEnrichment(
     val hrPoints: List<HealthHeartRatePoint> = emptyList(),
     val avgHeartRateBpm: Int? = null,
     val maxHeartRateBpm: Int? = null,
-    val activeCaloriesKcal: Int? = null,
-    val avgCadenceRpm: Int? = null,
-    val maxCadenceRpm: Int? = null,
-    val avgPowerWatts: Int? = null,
-    val maxPowerWatts: Int? = null,
     val sourceLabels: List<String> = emptyList()
 ) {
     val hasTelemetry: Boolean
-        get() = hrPoints.isNotEmpty() ||
-            avgHeartRateBpm != null ||
-            activeCaloriesKcal != null ||
-            avgCadenceRpm != null ||
-            avgPowerWatts != null
+        get() = hrPoints.isNotEmpty() || avgHeartRateBpm != null
 }
-
-@Immutable
-data class ExternalHealthRideSummary(
-    val sessionId: String,
-    val title: String,
-    val startTimeMillis: Long,
-    val endTimeMillis: Long,
-    val durationSeconds: Long,
-    val distanceMiles: Double,
-    val avgSpeedMph: Double,
-    val maxSpeedMph: Double,
-    val elevationGainFeet: Double,
-    val activeCaloriesKcal: Int? = null,
-    val avgHeartRateBpm: Int? = null,
-    val maxHeartRateBpm: Int? = null,
-    val avgCadenceRpm: Int? = null,
-    val maxCadenceRpm: Int? = null,
-    val avgPowerWatts: Int? = null,
-    val maxPowerWatts: Int? = null,
-    val routePoints: List<GeoPoint> = emptyList(),
-    val samples: List<RideSample> = emptyList(),
-    val sourceLabel: String
-)
 
 object HealthRideMerger {
     private const val MAX_HR_MATCH_GAP_MS = 45_000L
@@ -161,11 +121,6 @@ object HealthRideMerger {
         } else {
             null
         }
-        val nextCadenceSensorName = ride.sensorName ?: if (enrichment.avgCadenceRpm != null) {
-            primarySource?.let { "$it (Health Connect)" } ?: "Health Connect"
-        } else {
-            null
-        }
         val combinedAttribution = enrichment.sourceLabels
             .distinct()
             .takeIf { it.isNotEmpty() }
@@ -177,51 +132,7 @@ object HealthRideMerger {
             avgHeartRateBpm = nextAvgHr,
             maxHeartRateBpm = nextMaxHr,
             hrSensorName = nextHrSensorName,
-            avgCadenceRpm = ride.avgCadenceRpm ?: enrichment.avgCadenceRpm,
-            maxCadenceRpm = ride.maxCadenceRpm ?: enrichment.maxCadenceRpm,
-            sensorName = nextCadenceSensorName,
-            activeCaloriesKcal = enrichment.activeCaloriesKcal ?: ride.activeCaloriesKcal,
-            avgPowerWatts = enrichment.avgPowerWatts ?: ride.avgPowerWatts,
-            maxPowerWatts = enrichment.maxPowerWatts ?: ride.maxPowerWatts,
             healthDataSourceLabel = combinedAttribution
-        )
-    }
-
-    fun toRecordedRide(
-        summary: ExternalHealthRideSummary,
-        matchedTrailName: String? = null
-    ): RecordedRide {
-        val resolvedTrail = matchedTrailName?.takeIf { it.isNotBlank() }
-        val resolvedTitle = when {
-            resolvedTrail != null -> "$resolvedTrail Ride"
-            summary.title.isNotBlank() -> summary.title
-            else -> "Connected Device Ride"
-        }
-        return RecordedRide(
-            id = "hc_${summary.sessionId}",
-            title = resolvedTitle,
-            trailName = resolvedTrail,
-            startTimeMillis = summary.startTimeMillis,
-            endTimeMillis = summary.endTimeMillis,
-            durationSeconds = summary.durationSeconds,
-            distanceMiles = summary.distanceMiles,
-            avgSpeedMph = summary.avgSpeedMph,
-            maxSpeedMph = summary.maxSpeedMph,
-            elevationGainFeet = summary.elevationGainFeet,
-            routePoints = summary.routePoints,
-            samples = summary.samples,
-            syncedToHealthConnect = true,
-            healthConnectSessionId = summary.sessionId,
-            avgCadenceRpm = summary.avgCadenceRpm,
-            maxCadenceRpm = summary.maxCadenceRpm,
-            sensorName = if (summary.avgCadenceRpm != null) summary.sourceLabel else null,
-            avgHeartRateBpm = summary.avgHeartRateBpm,
-            maxHeartRateBpm = summary.maxHeartRateBpm,
-            hrSensorName = if (summary.avgHeartRateBpm != null) summary.sourceLabel else null,
-            activeCaloriesKcal = summary.activeCaloriesKcal,
-            avgPowerWatts = summary.avgPowerWatts,
-            maxPowerWatts = summary.maxPowerWatts,
-            healthDataSourceLabel = summary.sourceLabel
         )
     }
 

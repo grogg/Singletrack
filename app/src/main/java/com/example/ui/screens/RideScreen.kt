@@ -15,7 +15,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Archive
 import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.filled.Watch
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
@@ -30,7 +29,6 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.example.data.health.ConnectedHealthSnapshot
-import com.example.data.health.HealthConnectAvailability
 import com.example.data.health.HealthConnectStatus
 import com.example.domain.model.ActiveRideMetrics
 import com.example.domain.model.BleSensorUiState
@@ -79,7 +77,6 @@ fun RideScreen(
     onArchiveRide: (RecordedRide) -> Unit = {},
     onOpenArchivedRides: () -> Unit = {},
     useHealthConnectData: Boolean = true,
-    onOpenHealthConnectImport: () -> Unit = {},
     connectedHealthSnapshot: ConnectedHealthSnapshot = ConnectedHealthSnapshot()
 ) {
     LazyColumn(
@@ -219,36 +216,6 @@ fun RideScreen(
                         "Archived Rides"
                     }
                 )
-            }
-        }
-
-        if (healthConnectStatus.availability == HealthConnectAvailability.AVAILABLE) {
-            item(key = "health_connect_import_button") {
-                OutlinedButton(
-                    onClick = {
-                        if (healthConnectStatus.readPermissionsGranted) {
-                            onOpenHealthConnectImport()
-                        } else {
-                            onConnectHealthConnect()
-                        }
-                    },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("open_health_connect_import_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.Watch,
-                        contentDescription = null
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = if (healthConnectStatus.readPermissionsGranted) {
-                            "Import Rides from Health Connect"
-                        } else {
-                            "Connect Fitbit / Watch via Health Connect"
-                        }
-                    )
-                }
             }
         }
 
