@@ -110,7 +110,7 @@ class TrailViewModel(application: Application) : AndroidViewModel(application) {
             healthConnectSyncManager = healthConnectSyncManager,
             voiceCueAlertEngine = voiceCueAlertEngine,
             voiceCueSpeaker = voiceCueSpeaker,
-            onConnectPairedSensors = ::connectPairedSensorsIfPermitted,
+            onConnectPairedSensors = { connectPairedSensorsIfPermitted(allowWearableProbe = true, forceRetry = true) },
             onSyncGpxGpsLoop = gpxController::syncGpxNavigationGpsLoop,
             onGpxTransitionDuringRide = gpxController::maybeSpeakOffRouteAlert,
             onSyncHealthHrPolling = healthRideController::syncLiveHrPolling,
@@ -125,7 +125,7 @@ class TrailViewModel(application: Application) : AndroidViewModel(application) {
         gpxController.loadSavedTrackOnStartup()
         viewModelScope.launch {
             yield()
-            connectPairedSensorsIfPermitted()
+            connectPairedSensorsIfPermitted(allowWearableProbe = false, forceRetry = false)
         }
     }
 
@@ -204,6 +204,7 @@ class TrailViewModel(application: Application) : AndroidViewModel(application) {
         if (destination == AppDestination.RIDE) {
             refreshHealthConnectStatus()
             bleSensorManager.refreshCapabilities()
+            connectPairedSensorsIfPermitted(allowWearableProbe = true, forceRetry = false)
         }
     }
 
@@ -230,7 +231,8 @@ class TrailViewModel(application: Application) : AndroidViewModel(application) {
                         bleSensorManager.connectPairedHrSensor()
                     }
                 }
-                BlePermissionAction.CONNECT_ALL -> connectPairedSensorsIfPermitted()
+                BlePermissionAction.CONNECT_ALL ->
+                    connectPairedSensorsIfPermitted(allowWearableProbe = true, forceRetry = true)
             }
         } else {
             _uiState.update {
@@ -239,12 +241,17 @@ class TrailViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private fun connectPairedSensorsIfPermitted() {
+    private fun connectPairedSensorsIfPermitted(
+        allowWearableProbe: Boolean = false,
+        forceRetry: Boolean = false
+    ) {
         if (!bleSensorManager.hasRequiredPermissions()) return
-        if (bleSensorManager.sensorState.value.pairedSensor != null) bleSensorManager.connectPairedSensor()
+        if (bleSensorManager.sensorState.value.pairedSensor != null) {
+            bleSensorManager.connectPairedSensor(forceRetry = forceRetry)
+        }
         if (bleSensorManager.sensorState.value.pairedHrSensor != null) {
-            bleSensorManager.connectPairedHrSensor()
-        } else {
+            bleSensorManager.connectPairedHrSensor(forceRetry = forceRetry)
+        } else if (allowWearableProbe) {
             bleSensorManager.probeConnectedWearableHr()
         }
     }
@@ -282,7 +289,7 @@ class TrailViewModel(application: Application) : AndroidViewModel(application) {
                 isArchivedRidesOpen = if (open) false else it.isArchivedRidesOpen
             )
         }
-        if (open) connectPairedSensorsIfPermitted()
+        if (open) connectPairedSensorsIfPermitted(allowWearableProbe = true, forceRetry = false)
         healthRideController.syncLiveHrPolling(forceRestart = open)
     }
 

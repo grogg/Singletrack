@@ -10,14 +10,12 @@ import android.content.Context
 import com.example.domain.model.BleConnectionStatus
 import com.example.domain.model.BleSensorUiState
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.atomic.AtomicInteger
 
 internal enum class BleSensorKind { CSC, HR }
 
@@ -35,20 +33,14 @@ internal class BleGattSessionBridge(
     private val onChannelDisconnected: (BleSensorKind, Int, String) -> Unit,
     onPacketReceived: (BleSensorKind, UUID, ByteArray) -> Unit,
     private val onPairedAddressResolved: (BleSensorKind, String, String) -> Unit = { _, _, _ -> },
-    private val lastExternalGattClosedAtProvider: () -> Long = { 0L }
+    private val onProbeHrConfirmed: (String, String) -> Unit = { _, _ -> }
 ) {
-    @Volatile
-    private var activeCscGatt: BluetoothGatt? = null
-    @Volatile
-    private var activeHrGatt: BluetoothGatt? = null
+    private val cscSlot = BleChannelSlot()
+    private val hrSlot = BleChannelSlot()
     @Volatile
     private var lastGattClosedAtMillis: Long = 0L
-    private var cscConnectJob: Job? = null
-    private var hrConnectJob: Job? = null
-    private var cscConnectTimeoutJob: Job? = null
-    private var hrConnectTimeoutJob: Job? = null
-    private val cscConnectGen = AtomicInteger(0)
-    private val hrConnectGen = AtomicInteger(0)
+    @Volatile
+    private var hrProbeInProgress: Boolean = false
 
     private val cachedDevices = ConcurrentHashMap<String, BluetoothDevice>()
     private val verifiedHrAddresses = ConcurrentHashMap.newKeySet<String>()
@@ -73,15 +65,12 @@ internal class BleGattSessionBridge(
         context = context,
         scope = scope,
         bondingCoordinator = bondingCoordinator,
-        getActiveGatt = ::getActiveGatt,
-        setActiveGatt = ::setActiveGatt,
-        isCurrentGen = ::isCurrentGen,
+        getActiveGatt = { slot(it).activeGatt },
+        setActiveGatt = { kind, gatt -> slot(kind).activeGatt = gatt },
+        isCurrentGen = { kind, gen -> slot(kind).isCurrentGen(gen) },
         getChannelStatus = ::getChannelStatus,
-        cancelConnectTimeout = { kind ->
-            getConnectTimeoutJob(kind)?.cancel()
-            setConnectTimeoutJob(kind, null)
-        },
-        setConnectJob = ::setConnectJob,
+        cancelConnectTimeout = { slot(it).cancelTimeout() },
+        setConnectJob = { kind, job -> slot(kind).connectJob = job },
         markVerifiedHrAddress = { address -> verifiedHrAddresses.add(address) },
         markChannelConnected = ::markChannelConnected,
         updateConnectionState = ::updateConnectionState,
@@ -90,8 +79,21 @@ internal class BleGattSessionBridge(
             launchHrFallbackScanAndConnect(name, failedAddress = failedAddr, gen = gen)
         },
         onChannelDisconnected = onChannelDisconnected,
-        onPacketReceived = onPacketReceived
+        onPacketReceived = onPacketReceived,
+        onProbeHrConfirmed = { resolvedName, resolvedAddr ->
+            hrProbeInProgress = false
+            onProbeHrConfirmed(resolvedName, resolvedAddr)
+        },
+        onProbeMissingHr = ::handleProbeMissingHr
     )
+
+    private fun slot(kind: BleSensorKind): BleChannelSlot = when (kind) {
+        BleSensorKind.CSC -> cscSlot
+        BleSensorKind.HR -> hrSlot
+    }
+
+    fun isHrProbeInProgress(): Boolean =
+        hrProbeInProgress || hrSlot.connectJob?.isActive == true || hrSlot.activeGatt != null
 
     fun startScan(kind: BleSensorKind, serviceUuid: UUID, scanLabel: String, scanningMessage: String) {
         scanCoordinator.startScan(kind, serviceUuid, scanLabel, scanningMessage)
@@ -100,7 +102,55 @@ internal class BleGattSessionBridge(
     fun stopActiveScan(onlyKind: BleSensorKind? = null): Boolean = scanCoordinator.stopActiveScan(onlyKind)
 
     @SuppressLint("MissingPermission")
-    fun connectSensor(kind: BleSensorKind, address: String, name: String) {
+    fun probeConnectedWearable(device: BluetoothDevice, address: String, name: String) {
+        val adapter = adapterProvider() ?: return
+        if (!adapter.isEnabled || !BleGattSupport.hasConnectPermission(context)) return
+        if (sensorState.value.pairedHrSensor != null || getChannelStatus(BleSensorKind.HR) != BleConnectionStatus.DISCONNECTED) return
+        if (isHrProbeInProgress()) return
+
+        cachedDevices[address] = device
+        val gen = hrSlot.nextGen()
+        hrProbeInProgress = true
+        hrSlot.activeAddress = address
+
+        hrSlot.connectJob = scope.launch {
+            val remainingSettle = remainingGattSettleDelay(stoppedScan = false, hadOpenGatt = false)
+            if (remainingSettle > 0L) delay(remainingSettle)
+            if (!hrSlot.isCurrentGen(gen)) return@launch
+
+            val callback = callbackFactory.create(
+                kind = BleSensorKind.HR,
+                address = address,
+                name = name,
+                attempt = 0,
+                allowFallbackScan = false,
+                gen = gen,
+                isProbe = true
+            )
+            val gatt = runCatching {
+                BleGattSupport.connectGattCompat(context = context, device = device, callback = callback)
+            }.getOrNull()
+            if (gatt == null) {
+                handleProbeMissingHr(name, gen)
+                return@launch
+            }
+
+            hrSlot.activeGatt = gatt
+            onStartWatchdog(BleSensorKind.HR)
+
+            hrSlot.connectTimeoutJob = scope.launch {
+                delay(PROBE_TIMEOUT_MS)
+                if (!hrSlot.isCurrentGen(gen) || !hrProbeInProgress || hrSlot.activeGatt !== gatt) return@launch
+                hrSlot.activeGatt = null
+                lastGattClosedAtMillis = System.currentTimeMillis()
+                BleGattSupport.disconnectAndClose(context, gatt)
+                handleProbeMissingHr(name, gen)
+            }
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    fun connectSensor(kind: BleSensorKind, address: String, name: String, forceRetry: Boolean = true) {
         refreshCapabilities()
         val adapter = adapterProvider() ?: return
         if (!adapter.isEnabled || !BleGattSupport.hasConnectPermission(context)) {
@@ -113,49 +163,90 @@ internal class BleGattSessionBridge(
             return
         }
 
-        if (getChannelStatus(kind) == BleConnectionStatus.CONNECTED && getActiveGatt(kind) != null) {
+        val ch = slot(kind)
+        val currentStatus = getChannelStatus(kind)
+        val hasInFlightWork = ch.activeGatt != null || ch.connectJob?.isActive == true
+        if (currentStatus == BleConnectionStatus.CONNECTED && ch.activeGatt != null &&
+            (ch.activeAddress == null || ch.activeAddress == address)
+        ) {
+            return
+        }
+        if (currentStatus == BleConnectionStatus.CONNECTING && ch.activeAddress == address && hasInFlightWork) {
+            return
+        }
+        val now = System.currentTimeMillis()
+        if (!forceRetry &&
+            currentStatus == BleConnectionStatus.ERROR &&
+            ch.activeAddress == address &&
+            (now - ch.lastAttemptAtMillis) < PASSIVE_RETRY_COOLDOWN_MS
+        ) {
             return
         }
 
-        val gen = nextConnectGen(kind)
-        cancelConnectJobs(kind)
+        if (kind == BleSensorKind.HR) hrProbeInProgress = false
+        ch.lastAttemptAtMillis = now
+        ch.activeAddress = address
+
+        val gen = ch.nextGen()
+        ch.cancelAllJobs()
         val stoppedScan = stopActiveScan(kind)
-        val hadOpenGatt = getActiveGatt(kind) != null
+        val hadOpenGatt = ch.activeGatt != null
         disconnectGatt(kind, cancelConnect = false)
         onPrepareChannelConnect(kind)
         updateConnectionState(kind, BleConnectionStatus.CONNECTING, "Connecting to $name…")
 
-        val job = scope.launch {
-            val now = System.currentTimeMillis()
-            val sinceStop = now - scanCoordinator.lastScanStoppedAtMillis
-            val sinceClose = now - maxOf(lastGattClosedAtMillis, lastExternalGattClosedAtProvider())
-            val remainingSettle = maxOf(
-                if (stoppedScan || hadOpenGatt) GATT_SETTLE_DELAY_MS else 0L,
-                if (sinceStop in 0..GATT_SETTLE_DELAY_MS) GATT_SETTLE_DELAY_MS - sinceStop else 0L,
-                if (sinceClose in 0..GATT_SETTLE_DELAY_MS) GATT_SETTLE_DELAY_MS - sinceClose else 0L
-            )
-            if (remainingSettle > 0L) {
-                delay(remainingSettle)
-            }
+        ch.connectJob = scope.launch {
+            val remainingSettle = remainingGattSettleDelay(stoppedScan = stoppedScan, hadOpenGatt = hadOpenGatt)
+            if (remainingSettle > 0L) delay(remainingSettle)
             attemptConnect(kind, address, name, attempt = 0, allowFallbackScan = (kind == BleSensorKind.HR), gen = gen)
         }
-        setConnectJob(kind, job)
     }
 
     fun disconnectGatt(kind: BleSensorKind, cancelConnect: Boolean = true) {
+        val ch = slot(kind)
         if (cancelConnect) {
-            nextConnectGen(kind)
-            cancelConnectJobs(kind)
+            if (kind == BleSensorKind.HR) hrProbeInProgress = false
+            ch.activeAddress = null
+            ch.nextGen()
+            ch.cancelAllJobs()
         } else {
-            getConnectTimeoutJob(kind)?.cancel()
-            setConnectTimeoutJob(kind, null)
+            ch.cancelTimeout()
         }
-        val gatt = getActiveGatt(kind)
-        setActiveGatt(kind, null)
+        val gatt = ch.activeGatt
+        ch.activeGatt = null
         if (gatt != null) {
             lastGattClosedAtMillis = System.currentTimeMillis()
         }
         BleGattSupport.disconnectAndClose(context, gatt)
+    }
+
+    private fun handleProbeMissingHr(name: String, gen: Int) {
+        if (!hrSlot.isCurrentGen(gen)) return
+        hrProbeInProgress = false
+        hrSlot.cancelTimeout()
+        hrSlot.activeAddress = null
+        sensorState.update { current ->
+            if (current.pairedHrSensor != null) {
+                current
+            } else {
+                current.copy(
+                    hrConnectionStatus = BleConnectionStatus.DISCONNECTED,
+                    connectedWearableName = name,
+                    connectedWearableNeedsHrBroadcast = true
+                )
+            }
+        }
+    }
+
+    private fun remainingGattSettleDelay(stoppedScan: Boolean, hadOpenGatt: Boolean): Long {
+        val now = System.currentTimeMillis()
+        val sinceStop = now - scanCoordinator.lastScanStoppedAtMillis
+        val sinceClose = now - lastGattClosedAtMillis
+        return maxOf(
+            if (stoppedScan || hadOpenGatt) GATT_SETTLE_DELAY_MS else 0L,
+            if (sinceStop in 0..GATT_SETTLE_DELAY_MS) GATT_SETTLE_DELAY_MS - sinceStop else 0L,
+            if (sinceClose in 0..GATT_SETTLE_DELAY_MS) GATT_SETTLE_DELAY_MS - sinceClose else 0L
+        )
     }
 
     @SuppressLint("MissingPermission")
@@ -167,7 +258,8 @@ internal class BleGattSessionBridge(
         allowFallbackScan: Boolean,
         gen: Int
     ) {
-        if (!isCurrentGen(kind, gen)) return
+        val ch = slot(kind)
+        if (!ch.isCurrentGen(gen)) return
         val adapter = adapterProvider() ?: return
         if (!adapter.isEnabled || !BleGattSupport.hasConnectPermission(context)) {
             updateConnectionState(kind, BleConnectionStatus.DISCONNECTED, "Bluetooth unavailable for $name.")
@@ -185,6 +277,7 @@ internal class BleGattSessionBridge(
             return
         }
 
+        ch.activeAddress = address
         val statusMsg = if (attempt == 0) "Connecting to $name…" else "Retrying $name…"
         updateConnectionState(kind, BleConnectionStatus.CONNECTING, statusMsg)
 
@@ -217,7 +310,7 @@ internal class BleGattSessionBridge(
             return
         }
 
-        setActiveGatt(kind, gatt)
+        ch.activeGatt = gatt
         onStartWatchdog(kind)
         scheduleConnectTimeout(kind, gatt, address, name, attempt, allowFallbackScan, gen)
     }
@@ -251,17 +344,18 @@ internal class BleGattSessionBridge(
         allowFallbackScan: Boolean,
         gen: Int
     ) {
-        getConnectTimeoutJob(kind)?.cancel()
+        val ch = slot(kind)
+        ch.cancelTimeout()
         val timeoutMs = if (kind == BleSensorKind.HR) HR_CONNECT_TIMEOUT_MS else CSC_CONNECT_TIMEOUT_MS
-        val timeoutJob = scope.launch {
+        ch.connectTimeoutJob = scope.launch {
             delay(timeoutMs)
-            if (!isCurrentGen(kind, gen)) return@launch
-            if (getActiveGatt(kind) !== gatt || getChannelStatus(kind) == BleConnectionStatus.CONNECTED) return@launch
-            setActiveGatt(kind, null)
+            if (!ch.isCurrentGen(gen)) return@launch
+            if (ch.activeGatt !== gatt || getChannelStatus(kind) == BleConnectionStatus.CONNECTED) return@launch
+            ch.activeGatt = null
+            lastGattClosedAtMillis = System.currentTimeMillis()
             BleGattSupport.disconnectAndClose(context, gatt)
             handleHandshakeFailure(kind, address, name, attempt, allowFallbackScan, 133, gen)
         }
-        setConnectTimeoutJob(kind, timeoutJob)
     }
 
     private fun handleHandshakeFailure(
@@ -273,18 +367,18 @@ internal class BleGattSessionBridge(
         status: Int,
         gen: Int
     ) {
-        if (!isCurrentGen(kind, gen)) return
+        val ch = slot(kind)
+        if (!ch.isCurrentGen(gen)) return
         if (attempt < MAX_CONNECT_RETRIES && BleGattSupport.shouldRetryGattStatus(status)) {
-            val retryJob = scope.launch {
+            ch.connectJob = scope.launch {
                 delay(RETRY_DELAY_MS)
-                if (!isCurrentGen(kind, gen)) return@launch
+                if (!ch.isCurrentGen(gen)) return@launch
                 attemptConnect(kind, address, name, attempt + 1, allowFallbackScan, gen)
             }
-            setConnectJob(kind, retryJob)
             return
         }
         if (kind == BleSensorKind.HR && allowFallbackScan) {
-            launchHrFallbackScanAndConnect(name, failedAddress = null, gen = gen)
+            launchHrFallbackScanAndConnect(name, failedAddress = address, gen = gen)
             return
         }
         val label = if (kind == BleSensorKind.CSC) "Sensor" else "HR sensor"
@@ -293,15 +387,15 @@ internal class BleGattSessionBridge(
 
     @SuppressLint("MissingPermission")
     private fun launchHrFallbackScanAndConnect(name: String, failedAddress: String?, gen: Int) {
-        if (!isCurrentGen(BleSensorKind.HR, gen)) return
-        val job = scope.launch {
+        if (!hrSlot.isCurrentGen(gen)) return
+        hrSlot.connectJob = scope.launch {
             updateConnectionState(
                 BleSensorKind.HR,
                 BleConnectionStatus.CONNECTING,
                 "Searching for live Heart Rate broadcast from $name…"
             )
             delay(GATT_SETTLE_DELAY_MS)
-            if (!isCurrentGen(BleSensorKind.HR, gen)) return@launch
+            if (!hrSlot.isCurrentGen(gen)) return@launch
 
             val found = BleHrFallbackScanner.findLiveHrScanResult(
                 context = context,
@@ -309,7 +403,7 @@ internal class BleGattSessionBridge(
                 targetName = name,
                 excludedAddress = failedAddress
             )
-            if (!isCurrentGen(BleSensorKind.HR, gen)) return@launch
+            if (!hrSlot.isCurrentGen(gen)) return@launch
 
             val foundDevice = found?.device
             val foundAddress = foundDevice?.address
@@ -336,7 +430,6 @@ internal class BleGattSessionBridge(
             delay(GATT_SETTLE_DELAY_MS)
             attemptConnect(BleSensorKind.HR, foundAddress, finalName, attempt = 0, allowFallbackScan = false, gen = gen)
         }
-        setConnectJob(BleSensorKind.HR, job)
     }
 
     private fun markChannelConnected(kind: BleSensorKind, fallbackName: String) {
@@ -347,63 +440,9 @@ internal class BleGattSessionBridge(
         updateConnectionState(kind, BleConnectionStatus.CONNECTED, "Connected to $sensorName")
     }
 
-    private fun getActiveGatt(kind: BleSensorKind): BluetoothGatt? = when (kind) {
-        BleSensorKind.CSC -> activeCscGatt
-        BleSensorKind.HR -> activeHrGatt
-    }
-
-    private fun setActiveGatt(kind: BleSensorKind, gatt: BluetoothGatt?) {
-        when (kind) {
-            BleSensorKind.CSC -> activeCscGatt = gatt
-            BleSensorKind.HR -> activeHrGatt = gatt
-        }
-    }
-
     private fun getChannelStatus(kind: BleSensorKind): BleConnectionStatus = when (kind) {
         BleSensorKind.CSC -> sensorState.value.connectionStatus
         BleSensorKind.HR -> sensorState.value.hrConnectionStatus
-    }
-
-    private fun nextConnectGen(kind: BleSensorKind): Int = when (kind) {
-        BleSensorKind.CSC -> cscConnectGen.incrementAndGet()
-        BleSensorKind.HR -> hrConnectGen.incrementAndGet()
-    }
-
-    private fun isCurrentGen(kind: BleSensorKind, gen: Int): Boolean = when (kind) {
-        BleSensorKind.CSC -> cscConnectGen.get() == gen
-        BleSensorKind.HR -> hrConnectGen.get() == gen
-    }
-
-    private fun setConnectJob(kind: BleSensorKind, job: Job?) {
-        when (kind) {
-            BleSensorKind.CSC -> cscConnectJob = job
-            BleSensorKind.HR -> hrConnectJob = job
-        }
-    }
-
-    private fun getConnectTimeoutJob(kind: BleSensorKind): Job? = when (kind) {
-        BleSensorKind.CSC -> cscConnectTimeoutJob
-        BleSensorKind.HR -> hrConnectTimeoutJob
-    }
-
-    private fun setConnectTimeoutJob(kind: BleSensorKind, job: Job?) {
-        when (kind) {
-            BleSensorKind.CSC -> cscConnectTimeoutJob = job
-            BleSensorKind.HR -> hrConnectTimeoutJob = job
-        }
-    }
-
-    private fun cancelConnectJobs(kind: BleSensorKind) {
-        when (kind) {
-            BleSensorKind.CSC -> {
-                cscConnectJob?.cancel(); cscConnectJob = null
-                cscConnectTimeoutJob?.cancel(); cscConnectTimeoutJob = null
-            }
-            BleSensorKind.HR -> {
-                hrConnectJob?.cancel(); hrConnectJob = null
-                hrConnectTimeoutJob?.cancel(); hrConnectTimeoutJob = null
-            }
-        }
     }
 
     private fun updateConnectionState(kind: BleSensorKind, status: BleConnectionStatus, message: String) {
@@ -418,8 +457,10 @@ internal class BleGattSessionBridge(
     private companion object {
         const val GATT_SETTLE_DELAY_MS = 250L
         const val RETRY_DELAY_MS = 450L
+        const val PROBE_TIMEOUT_MS = 4_500L
         const val HR_CONNECT_TIMEOUT_MS = 8_000L
         const val CSC_CONNECT_TIMEOUT_MS = 10_000L
+        const val PASSIVE_RETRY_COOLDOWN_MS = 120_000L
         const val MAX_CONNECT_RETRIES = 1
     }
 }

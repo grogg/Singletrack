@@ -30,6 +30,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.example.data.bluetooth.BleGattSupport
 import com.example.domain.model.BleConnectionStatus
 import com.example.domain.model.BleSensorUiState
 import com.example.domain.model.DiscoveredBleSensor
@@ -289,6 +290,12 @@ internal fun BluetoothHeartRateSection(
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
 
+        if (BleGattSupport.isMdlPlaceholderDeviceName(bleSensorState.localBluetoothDeviceName)) {
+            BluetoothDeviceIdentityNoteCard(
+                localBluetoothName = bleSensorState.localBluetoothDeviceName.orEmpty()
+            )
+        }
+
         if (bleSensorState.pairedHrSensor == null &&
             bleSensorState.connectedWearableNeedsHrBroadcast &&
             !bleSensorState.connectedWearableName.isNullOrBlank()
@@ -424,74 +431,6 @@ internal fun BluetoothHeartRateSection(
                 tagPrefix = "ble_hr_pair_",
                 onPair = onPairBleHrSensor
             )
-        }
-    }
-}
-
-@Composable
-private fun BleStatusBadge(status: BleConnectionStatus) {
-    val label = when (status) {
-        BleConnectionStatus.CONNECTED -> "Connected"
-        BleConnectionStatus.CONNECTING -> "Connecting…"
-        BleConnectionStatus.DISCONNECTED -> "Disconnected"
-        BleConnectionStatus.ERROR -> "Error"
-    }
-    val connected = status == BleConnectionStatus.CONNECTED
-    Surface(
-        shape = RoundedCornerShape(50),
-        color = if (connected) MaterialTheme.colorScheme.primary.copy(alpha = 0.16f) else MaterialTheme.colorScheme.surfaceVariant
-    ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelSmall,
-            color = if (connected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-        )
-    }
-}
-
-@Composable
-private fun DiscoveredSensorsList(
-    header: String,
-    sensors: List<DiscoveredBleSensor>,
-    tagPrefix: String,
-    onPair: (DiscoveredBleSensor) -> Unit
-) {
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text(text = header, style = MaterialTheme.typography.labelLarge)
-        sensors.forEach { sensor ->
-            val signalLabel = when (sensor.rssi) {
-                0 -> "Connected on phone"
-                -1 -> "Paired on phone"
-                else -> "${sensor.rssi} dBm"
-            }
-            Surface(
-                shape = RoundedCornerShape(12.dp),
-                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(text = sensor.name, style = MaterialTheme.typography.titleSmall)
-                        Text(
-                            text = "${sensor.address} • $signalLabel",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Button(
-                        onClick = { onPair(sensor) },
-                        modifier = Modifier.testTag("$tagPrefix${sensor.address}")
-                    ) { Text("Pair") }
-                }
-            }
         }
     }
 }

@@ -48,7 +48,7 @@ internal object BleHrFallbackScanner {
                     exactMatchDeferred.complete(result)
                     return
                 }
-                if (nameMatches) {
+                if (nameMatches && excludedAddress == null) {
                     namedFallback.compareAndSet(null, result)
                 }
                 val advertisedBlank = result.scanRecord?.deviceName.isNullOrBlank()

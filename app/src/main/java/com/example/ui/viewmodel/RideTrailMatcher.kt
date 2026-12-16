@@ -1,8 +1,12 @@
 package com.example.ui.viewmodel
 
 import com.example.data.repository.GeoUtils
+import com.example.data.repository.RideRepository
 import com.example.domain.model.GeoPoint
+import com.example.domain.model.RecordedRide
 import com.example.domain.model.Trail
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.util.Locale
 import kotlin.math.cos
 import kotlin.math.sqrt
@@ -19,6 +23,28 @@ internal object RideTrailMatcher {
         val minDistanceMiles: Double,
         val name: String
     )
+
+    suspend fun resolveRideTrailMetadata(
+        ride: RecordedRide,
+        hadExplicitTrailName: Boolean,
+        activeTrails: List<Trail>,
+        rideRepository: RideRepository
+    ): RecordedRide {
+        if (hadExplicitTrailName || ride.routePoints.isEmpty()) return ride
+        val offlineCandidates = rideRepository.getOfflineTrailsNearRoute(ride.routePoints)
+        val matchedNames = withContext(Dispatchers.Default) {
+            val combinedCandidates = (activeTrails + offlineCandidates).distinctBy { it.osmKey }
+            matchTrailNames(ride.routePoints, combinedCandidates)
+        } ?: ride.trailName?.takeIf { it.isNotBlank() }
+            ?: return ride
+
+        val updatedTitle = if (ride.title == "Mountain Bike Ride" || ride.trailName.isNullOrBlank()) {
+            "$matchedNames Ride"
+        } else {
+            ride.title
+        }
+        return ride.copy(title = updatedTitle, trailName = matchedNames)
+    }
 
     fun matchTrailNames(
         routePoints: List<GeoPoint>,
@@ -56,7 +82,7 @@ internal object RideTrailMatcher {
             if (cleanName.isBlank()) continue
 
             val segments = when {
-                trail.routeSegments.any { it.size >= 2 } -> trail.routeSegments.filter { it.size >= 2 }
+                trail.routeSegments.any { it.size >= 2 } -> trail.routeSegments
                 trail.geometry.size >= 2 -> listOf(trail.geometry)
                 else -> emptyList()
             }
@@ -92,6 +118,7 @@ internal object RideTrailMatcher {
             var bestDist = Double.POSITIVE_INFINITY
             for ((idx, pt) in sampledPoints) {
                 for (segment in segments) {
+                    if (segment.size < 2) continue
                     for (i in 0 until segment.lastIndex) {
                         val d = pointToSegmentDistanceMiles(
                             pt = pt,
@@ -162,6 +189,7 @@ internal object RideTrailMatcher {
         var segMinLon = Double.POSITIVE_INFINITY
         var segMaxLon = Double.NEGATIVE_INFINITY
         for (segment in segments) {
+            if (segment.size < 2) continue
             for (pt in segment) {
                 if (pt.lat < segMinLat) segMinLat = pt.lat
                 if (pt.lat > segMaxLat) segMaxLat = pt.lat

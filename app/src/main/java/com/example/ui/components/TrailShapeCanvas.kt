@@ -49,12 +49,11 @@ fun TrailShapeCanvas(
     lineColor: Color = Terracotta
 ) {
     val shapeData = remember(points, segments) {
-        val effectiveSegments = if (segments.any { it.size >= 2 }) {
-            segments.filter { it.size >= 2 }
-        } else if (points.size >= 2) {
-            listOf(points)
-        } else {
-            emptyList()
+        val effectiveSegments = buildList {
+            for (seg in segments) {
+                if (seg.size >= 2) add(seg)
+            }
+            if (isEmpty() && points.size >= 2) add(points)
         }
         var minLat = Double.POSITIVE_INFINITY
         var maxLat = Double.NEGATIVE_INFINITY

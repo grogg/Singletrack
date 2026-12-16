@@ -196,6 +196,17 @@ internal object BleGattSupport {
     }
 
     @SuppressLint("MissingPermission")
+    fun readLocalBluetoothName(context: Context, adapter: BluetoothAdapter?): String? {
+        if (adapter == null || !hasConnectPermission(context)) return null
+        return runCatching { adapter.name?.trim()?.takeIf { it.isNotBlank() } }.getOrNull()
+    }
+
+    fun isMdlPlaceholderDeviceName(name: String?): Boolean {
+        val normalized = name?.trim()?.lowercase(Locale.US) ?: return false
+        return normalized.contains("mdl") && normalized.contains("holder")
+    }
+
+    @SuppressLint("MissingPermission")
     fun resolveScanDeviceName(
         context: Context,
         result: ScanResult,

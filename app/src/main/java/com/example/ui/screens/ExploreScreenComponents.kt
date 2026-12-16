@@ -36,6 +36,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -164,6 +165,7 @@ internal fun ExploreHeroBanner(
                 Row(
                     modifier = Modifier
                         .weight(1f)
+                        .minimumInteractiveComponentSize()
                         .clip(RoundedCornerShape(50))
                         .background(Color.White.copy(alpha = 0.16f))
                         .clickable(onClick = onOpenLocationPicker)
@@ -204,11 +206,9 @@ internal fun ExploreHeroBanner(
                             MaterialTheme.colorScheme.secondary
                         },
                         modifier = Modifier
+                            .minimumInteractiveComponentSize()
                             .clip(RoundedCornerShape(50))
-                            .clickable(
-                                enabled = !isDownloadingRegion,
-                                onClick = onDownloadRegion
-                            )
+                            .clickable(enabled = !isDownloadingRegion, onClick = onDownloadRegion)
                             .testTag("download_region_pill")
                     ) {
                         Row(
@@ -310,14 +310,12 @@ internal fun TrailCard(
                 }
 
                 Spacer(modifier = Modifier.height(8.dp))
-
                 Text(
                     text = trail.name,
                     style = MaterialTheme.typography.titleMedium,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
-
                 Spacer(modifier = Modifier.height(4.dp))
 
                 Row(

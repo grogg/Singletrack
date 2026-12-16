@@ -25,7 +25,6 @@ import com.example.ui.components.FormatUtils
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
-import kotlin.math.roundToInt
 
 enum class RideNotificationAction {
     PAUSE,

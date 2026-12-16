@@ -54,7 +54,6 @@ import com.example.domain.model.BleSensorUiState
 import com.example.domain.model.GpxNavigationState
 import com.example.domain.model.GpxRouteStatus
 import com.example.domain.model.MeasurementUnit
-import com.example.domain.model.RideRecordingStatus
 import com.example.ui.components.FormatUtils
 import com.example.ui.theme.TerracottaBright
 import kotlinx.coroutines.delay

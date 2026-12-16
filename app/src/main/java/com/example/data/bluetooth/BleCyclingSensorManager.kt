@@ -15,10 +15,8 @@ import com.example.domain.model.PairedBleSensor
 import com.example.domain.model.PairedHrSensor
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -26,8 +24,6 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
-import kotlinx.coroutines.isActive
-import kotlinx.coroutines.launch
 import java.util.UUID
 
 class BleCyclingSensorManager(private val context: Context) {
@@ -48,8 +44,6 @@ class BleCyclingSensorManager(private val context: Context) {
     private val _hrReadings = MutableSharedFlow<HrSensorReading>(extraBufferCapacity = 32)
     val hrReadings: SharedFlow<HrSensorReading> = _hrReadings.asSharedFlow()
 
-    private var cscWatchdogJob: Job? = null
-    private var hrWatchdogJob: Job? = null
     private val parserLock = Any()
     private var parserState = CscParserState()
 
@@ -61,6 +55,14 @@ class BleCyclingSensorManager(private val context: Context) {
 
     @Volatile
     private var lastHrPacketAtMillis: Long = 0L
+
+    private val staleWatchdog = BleStaleWatchdog(
+        scope = scope,
+        sensorState = _sensorState,
+        lastWheelPacketAtProvider = { lastWheelPacketAtMillis },
+        lastCrankPacketAtProvider = { lastCrankPacketAtMillis },
+        lastHrPacketAtProvider = { lastHrPacketAtMillis }
+    )
 
     private val sessionBridge = BleGattSessionBridge(
         context = context,
@@ -76,23 +78,24 @@ class BleCyclingSensorManager(private val context: Context) {
         onPrepareChannelConnect = { kind ->
             if (kind == BleSensorKind.CSC) synchronized(parserLock) { parserState = CscParserState() }
         },
-        onStartWatchdog = ::startStaleWatchdog,
+        onStartWatchdog = staleWatchdog::start,
         onChannelDisconnected = ::onChannelDisconnected,
         onPacketReceived = ::dispatchPacket,
         onPairedAddressResolved = ::handleResolvedSensorAddress,
-        lastExternalGattClosedAtProvider = { wearableProbe.lastClosedAtMillis }
+        onProbeHrConfirmed = ::confirmProbedHrSensor
     )
 
     private val wearableProbe = BleWearableProbe(
         context = context,
-        scope = scope,
         sensorState = _sensorState,
         bluetoothManagerProvider = { bluetoothManager },
-        adapterProvider = { bluetoothAdapter }
+        adapterProvider = { bluetoothAdapter },
+        isProbeSessionActive = sessionBridge::isHrProbeInProgress,
+        startSingleGattProbe = sessionBridge::probeConnectedWearable
     )
 
     fun probeConnectedWearableHr() {
-        wearableProbe.probeConnectedWearableForHr(::pairAndConnectHr)
+        wearableProbe.probeConnectedWearableForHr()
     }
 
     private fun isBleSupported(): Boolean =
@@ -104,7 +107,8 @@ class BleCyclingSensorManager(private val context: Context) {
         isBluetoothEnabled = bluetoothAdapter?.isEnabled == true,
         hasBluetoothPermissions = hasRequiredPermissions(),
         pairedSensor = preferences.loadPairedCscSensor(),
-        pairedHrSensor = preferences.loadPairedHrSensor()
+        pairedHrSensor = preferences.loadPairedHrSensor(),
+        localBluetoothDeviceName = BleGattSupport.readLocalBluetoothName(context, bluetoothAdapter)
     )
 
     fun hasRequiredPermissions(): Boolean = requiredPermissions().all { perm ->
@@ -116,7 +120,8 @@ class BleCyclingSensorManager(private val context: Context) {
             it.copy(
                 isBluetoothSupported = isBleSupported(),
                 isBluetoothEnabled = bluetoothAdapter?.isEnabled == true,
-                hasBluetoothPermissions = hasRequiredPermissions()
+                hasBluetoothPermissions = hasRequiredPermissions(),
+                localBluetoothDeviceName = BleGattSupport.readLocalBluetoothName(context, bluetoothAdapter)
             )
         }
     }
@@ -169,9 +174,14 @@ class BleCyclingSensorManager(private val context: Context) {
         }
     }
 
-    fun connectPairedSensor() {
+    fun connectPairedSensor(forceRetry: Boolean = true) {
         val paired = _sensorState.value.pairedSensor ?: return
-        sessionBridge.connectSensor(kind = BleSensorKind.CSC, address = paired.address, name = paired.name)
+        sessionBridge.connectSensor(
+            kind = BleSensorKind.CSC,
+            address = paired.address,
+            name = paired.name,
+            forceRetry = forceRetry
+        )
     }
 
     fun forgetPairedSensor() {
@@ -192,8 +202,7 @@ class BleCyclingSensorManager(private val context: Context) {
 
     fun disconnect() {
         sessionBridge.stopActiveScan(BleSensorKind.CSC)
-        cscWatchdogJob?.cancel()
-        cscWatchdogJob = null
+        staleWatchdog.cancel(BleSensorKind.CSC)
         lastWheelPacketAtMillis = 0L
         lastCrankPacketAtMillis = 0L
         sessionBridge.disconnectGatt(BleSensorKind.CSC)
@@ -232,7 +241,7 @@ class BleCyclingSensorManager(private val context: Context) {
     }
 
     fun startHrScan() {
-        wearableProbe.cancel()
+        wearableProbe.resetCooldown()
         sessionBridge.startScan(
             kind = BleSensorKind.HR,
             serviceUuid = HR_SERVICE_UUID,
@@ -254,7 +263,7 @@ class BleCyclingSensorManager(private val context: Context) {
     }
 
     fun pairAndConnectHr(sensor: DiscoveredBleSensor) {
-        wearableProbe.cancel()
+        wearableProbe.resetCooldown()
         sessionBridge.stopActiveScan(BleSensorKind.HR)
         val config = PairedHrSensor(name = sensor.name, address = sensor.address)
         preferences.savePairedHrSensor(config)
@@ -266,13 +275,31 @@ class BleCyclingSensorManager(private val context: Context) {
                 connectedWearableNeedsHrBroadcast = false
             )
         }
-        connectPairedHrSensor()
+        connectPairedHrSensor(forceRetry = true)
     }
 
-    fun connectPairedHrSensor() {
-        wearableProbe.cancel()
+    fun connectPairedHrSensor(forceRetry: Boolean = true) {
+        wearableProbe.resetCooldown()
         val paired = _sensorState.value.pairedHrSensor ?: return
-        sessionBridge.connectSensor(kind = BleSensorKind.HR, address = paired.address, name = paired.name)
+        sessionBridge.connectSensor(
+            kind = BleSensorKind.HR,
+            address = paired.address,
+            name = paired.name,
+            forceRetry = forceRetry
+        )
+    }
+
+    private fun confirmProbedHrSensor(name: String, address: String) {
+        val config = PairedHrSensor(name = name, address = address)
+        preferences.savePairedHrSensor(config)
+        _sensorState.update {
+            it.copy(
+                pairedHrSensor = config,
+                hrConnectionStatus = BleConnectionStatus.CONNECTING,
+                hrStatusMessage = "Connecting to ${config.name}…",
+                connectedWearableNeedsHrBroadcast = false
+            )
+        }
     }
 
     private fun handleResolvedSensorAddress(kind: BleSensorKind, resolvedName: String, resolvedAddress: String) {
@@ -283,6 +310,7 @@ class BleCyclingSensorManager(private val context: Context) {
     }
 
     fun forgetPairedHrSensor() {
+        wearableProbe.resetCooldown()
         disconnectHr()
         preferences.clearPairedHrSensor()
         _sensorState.update {
@@ -291,10 +319,8 @@ class BleCyclingSensorManager(private val context: Context) {
     }
 
     fun disconnectHr() {
-        wearableProbe.cancel()
         sessionBridge.stopActiveScan(BleSensorKind.HR)
-        hrWatchdogJob?.cancel()
-        hrWatchdogJob = null
+        staleWatchdog.cancel(BleSensorKind.HR)
         lastHrPacketAtMillis = 0L
         sessionBridge.disconnectGatt(BleSensorKind.HR)
         _sensorState.update {
@@ -303,51 +329,9 @@ class BleCyclingSensorManager(private val context: Context) {
     }
 
     fun release() {
-        wearableProbe.cancel()
         disconnect()
         disconnectHr()
         scope.cancel()
-    }
-
-    private fun startStaleWatchdog(kind: BleSensorKind) {
-        val job = scope.launch {
-            while (isActive) {
-                delay(STALE_WATCHDOG_INTERVAL_MS)
-                val now = System.currentTimeMillis()
-                when (kind) {
-                    BleSensorKind.CSC -> {
-                        val clearWheel = lastWheelPacketAtMillis > 0L && (now - lastWheelPacketAtMillis) > READING_FRESH_WINDOW_MS
-                        val clearCrank = lastCrankPacketAtMillis > 0L && (now - lastCrankPacketAtMillis) > READING_FRESH_WINDOW_MS
-                        if (clearWheel || clearCrank) {
-                            _sensorState.update { state ->
-                                state.copy(
-                                    liveSpeedMph = if (clearWheel) null else state.liveSpeedMph,
-                                    liveCadenceRpm = if (clearCrank) null else state.liveCadenceRpm
-                                )
-                            }
-                        }
-                    }
-                    BleSensorKind.HR -> {
-                        val clearHr = lastHrPacketAtMillis > 0L && (now - lastHrPacketAtMillis) > READING_FRESH_WINDOW_MS
-                        if (clearHr) {
-                            _sensorState.update { state ->
-                                if (state.liveHeartRateBpm != null) state.copy(liveHeartRateBpm = null) else state
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        when (kind) {
-            BleSensorKind.CSC -> {
-                cscWatchdogJob?.cancel()
-                cscWatchdogJob = job
-            }
-            BleSensorKind.HR -> {
-                hrWatchdogJob?.cancel()
-                hrWatchdogJob = job
-            }
-        }
     }
 
     private fun onChannelDisconnected(kind: BleSensorKind, status: Int, label: String) {
@@ -361,8 +345,7 @@ class BleCyclingSensorManager(private val context: Context) {
 
         when (kind) {
             BleSensorKind.CSC -> {
-                cscWatchdogJob?.cancel()
-                cscWatchdogJob = null
+                staleWatchdog.cancel(BleSensorKind.CSC)
                 lastWheelPacketAtMillis = 0L
                 lastCrankPacketAtMillis = 0L
                 _sensorState.update {
@@ -370,8 +353,7 @@ class BleCyclingSensorManager(private val context: Context) {
                 }
             }
             BleSensorKind.HR -> {
-                hrWatchdogJob?.cancel()
-                hrWatchdogJob = null
+                staleWatchdog.cancel(BleSensorKind.HR)
                 lastHrPacketAtMillis = 0L
                 _sensorState.update {
                     it.copy(hrConnectionStatus = targetStatus, liveHeartRateBpm = null, hrStatusMessage = message)
@@ -461,7 +443,6 @@ class BleCyclingSensorManager(private val context: Context) {
     }
 
     companion object {
-        private const val STALE_WATCHDOG_INTERVAL_MS = 1_500L
         private const val MPS_TO_MPH = 2.23694
         const val READING_FRESH_WINDOW_MS = 4_500L
 

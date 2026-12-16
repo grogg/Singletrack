@@ -32,7 +32,9 @@ internal class BleGattChannelCallbackFactory(
     private val onHandshakeFailure: (BleSensorKind, String, String, Int, Boolean, Int, Int) -> Unit,
     private val onFallbackHrScan: (String, String, Int) -> Unit,
     private val onChannelDisconnected: (BleSensorKind, Int, String) -> Unit,
-    private val onPacketReceived: (BleSensorKind, UUID, ByteArray) -> Unit
+    private val onPacketReceived: (BleSensorKind, UUID, ByteArray) -> Unit,
+    private val onProbeHrConfirmed: (String, String) -> Unit = { _, _ -> },
+    private val onProbeMissingHr: (String, Int) -> Unit = { _, _ -> }
 ) {
 
     fun create(
@@ -41,7 +43,8 @@ internal class BleGattChannelCallbackFactory(
         name: String,
         attempt: Int,
         allowFallbackScan: Boolean,
-        gen: Int
+        gen: Int,
+        isProbe: Boolean = false
     ): BluetoothGattCallback {
         val serviceUuid = if (kind == BleSensorKind.CSC) {
             BleCyclingSensorManager.CSC_SERVICE_UUID
@@ -57,6 +60,9 @@ internal class BleGattChannelCallbackFactory(
         var descriptorWriteRetries = 0
         var authRetries = 0
         var serviceRefreshAttempted = false
+        var notificationsEnabled = false
+        var enabledCharInstanceId: Int? = null
+        var probeConfirmed = false
         var targetCharacteristic: BluetoothGattCharacteristic? = null
 
         return object : BluetoothGattCallback() {
@@ -72,7 +78,13 @@ internal class BleGattChannelCallbackFactory(
                     if (!BleGattSupport.hasConnectPermission(context)) return
                     if (gatt.device.bondState == BluetoothDevice.BOND_BONDING) {
                         val bondWaitJob = scope.launch {
-                            updateConnectionState(kind, BleConnectionStatus.CONNECTING, "Completing Bluetooth pairing for $name…")
+                            if (!isProbe) {
+                                updateConnectionState(
+                                    kind,
+                                    BleConnectionStatus.CONNECTING,
+                                    "Completing Bluetooth pairing for $name…"
+                                )
+                            }
                             bondingCoordinator.ensureBonded(gatt.device)
                             delay(GATT_SETTLE_DELAY_MS)
                             if (isCurrentGen(kind, gen) && getActiveGatt(kind) === gatt) {
@@ -80,7 +92,11 @@ internal class BleGattChannelCallbackFactory(
                                 if (!started) {
                                     setActiveGatt(kind, null)
                                     BleGattSupport.disconnectAndClose(context, gatt)
-                                    onHandshakeFailure(kind, address, name, attempt, allowFallbackScan, 133, gen)
+                                    if (isProbe && !probeConfirmed) {
+                                        onProbeMissingHr(name, gen)
+                                    } else {
+                                        onHandshakeFailure(kind, address, name, attempt, allowFallbackScan, 133, gen)
+                                    }
                                 }
                             }
                         }
@@ -91,17 +107,23 @@ internal class BleGattChannelCallbackFactory(
                     if (!started) {
                         setActiveGatt(kind, null)
                         if (BleGattSupport.hasConnectPermission(context)) runCatching { gatt.close() }
-                        onHandshakeFailure(kind, address, name, attempt, allowFallbackScan, 133, gen)
+                        if (isProbe && !probeConfirmed) {
+                            onProbeMissingHr(name, gen)
+                        } else {
+                            onHandshakeFailure(kind, address, name, attempt, allowFallbackScan, 133, gen)
+                        }
                     }
                 } else if (newState == BluetoothProfile.STATE_DISCONNECTED || status != BluetoothGatt.GATT_SUCCESS) {
                     cancelConnectTimeout(kind)
+                    notificationsEnabled = false
+                    enabledCharInstanceId = null
                     val wasConnected = getChannelStatus(kind) == BleConnectionStatus.CONNECTED
                     if (active === gatt) setActiveGatt(kind, null)
                     if (BleGattSupport.hasConnectPermission(context)) runCatching { gatt.close() }
-                    if (!wasConnected) {
-                        onHandshakeFailure(kind, address, name, attempt, allowFallbackScan, status, gen)
-                    } else {
-                        onChannelDisconnected(kind, status, label)
+                    when {
+                        isProbe && !probeConfirmed && !wasConnected -> onProbeMissingHr(name, gen)
+                        !wasConnected -> onHandshakeFailure(kind, address, name, attempt, allowFallbackScan, status, gen)
+                        else -> onChannelDisconnected(kind, status, label)
                     }
                 }
             }
@@ -118,9 +140,15 @@ internal class BleGattChannelCallbackFactory(
             override fun onServicesDiscovered(gatt: BluetoothGatt, status: Int) {
                 if (getActiveGatt(kind) !== gatt || !isCurrentGen(kind, gen)) return
                 if (status != BluetoothGatt.GATT_SUCCESS) {
+                    notificationsEnabled = false
+                    enabledCharInstanceId = null
                     setActiveGatt(kind, null)
                     BleGattSupport.disconnectAndClose(context, gatt)
-                    onHandshakeFailure(kind, address, name, attempt, allowFallbackScan, status, gen)
+                    if (isProbe && !probeConfirmed) {
+                        onProbeMissingHr(name, gen)
+                    } else {
+                        onHandshakeFailure(kind, address, name, attempt, allowFallbackScan, status, gen)
+                    }
                     return
                 }
 
@@ -135,24 +163,60 @@ internal class BleGattChannelCallbackFactory(
                             ) {
                                 val restarted = runCatching { gatt.discoverServices() }.getOrDefault(false)
                                 if (!restarted) {
+                                    notificationsEnabled = false
+                                    enabledCharInstanceId = null
                                     setActiveGatt(kind, null)
                                     BleGattSupport.disconnectAndClose(context, gatt)
-                                    finishMissingService(kind, address, name, allowFallbackScan, gen)
+                                    if (isProbe && !probeConfirmed) {
+                                        onProbeMissingHr(name, gen)
+                                    } else {
+                                        finishMissingService(kind, address, name, allowFallbackScan, gen)
+                                    }
                                 }
                             }
                         }
                         setConnectJob(kind, refreshJob)
                         return
                     }
+                    notificationsEnabled = false
+                    enabledCharInstanceId = null
                     setActiveGatt(kind, null)
                     BleGattSupport.disconnectAndClose(context, gatt)
-                    finishMissingService(kind, address, name, allowFallbackScan, gen)
+                    if (isProbe && !probeConfirmed) {
+                        onProbeMissingHr(name, gen)
+                    } else {
+                        finishMissingService(kind, address, name, allowFallbackScan, gen)
+                    }
+                    return
+                }
+
+                // Skip redundant CCCD writes when already subscribed to the exact same characteristic.
+                if (getChannelStatus(kind) == BleConnectionStatus.CONNECTED &&
+                    notificationsEnabled &&
+                    characteristic.instanceId == enabledCharInstanceId
+                ) {
                     return
                 }
 
                 targetCharacteristic = characteristic
                 if (kind == BleSensorKind.HR) markVerifiedHrAddress(address)
-                dispatchNotifications(kind, gatt, characteristic, name, gen, busyRetryCount = 0)
+                if (isProbe && !probeConfirmed) {
+                    probeConfirmed = true
+                    cancelConnectTimeout(kind)
+                    onProbeHrConfirmed(name, address)
+                }
+                dispatchNotifications(
+                    kind = kind,
+                    gatt = gatt,
+                    characteristic = characteristic,
+                    fallbackName = name,
+                    gen = gen,
+                    busyRetryCount = 0,
+                    onImmediateEnabled = {
+                        notificationsEnabled = true
+                        enabledCharInstanceId = characteristic.instanceId
+                    }
+                )
             }
 
             @SuppressLint("MissingPermission")
@@ -161,6 +225,8 @@ internal class BleGattChannelCallbackFactory(
                 if (descriptor.uuid != BleCyclingSensorManager.CCCD_UUID) return
 
                 if (status == BluetoothGatt.GATT_SUCCESS) {
+                    notificationsEnabled = true
+                    enabledCharInstanceId = targetCharacteristic?.instanceId
                     markChannelConnected(kind, name)
                     return
                 }
@@ -168,6 +234,8 @@ internal class BleGattChannelCallbackFactory(
                 if (BleGattSupport.isAuthRequiredGattStatus(status)) {
                     val ch = targetCharacteristic ?: return
                     if (authRetries >= 2) {
+                        notificationsEnabled = false
+                        enabledCharInstanceId = null
                         setActiveGatt(kind, null)
                         BleGattSupport.disconnectAndClose(context, gatt)
                         updateConnectionState(
@@ -191,7 +259,18 @@ internal class BleGattChannelCallbackFactory(
                                 if (alreadyBonded && attemptIndex == 0) {
                                     runCatching { gatt.discoverServices() }
                                 } else {
-                                    dispatchNotifications(kind, gatt, ch, name, gen, busyRetryCount = 0)
+                                    dispatchNotifications(
+                                        kind = kind,
+                                        gatt = gatt,
+                                        characteristic = ch,
+                                        fallbackName = name,
+                                        gen = gen,
+                                        busyRetryCount = 0,
+                                        onImmediateEnabled = {
+                                            notificationsEnabled = true
+                                            enabledCharInstanceId = ch.instanceId
+                                        }
+                                    )
                                 }
                             }
                             BondOutcome.FAILED, BondOutcome.MISSING_PERMISSION -> {
@@ -215,7 +294,18 @@ internal class BleGattChannelCallbackFactory(
                     val retryJob = scope.launch {
                         delay(GATT_SETTLE_DELAY_MS)
                         if (isCurrentGen(kind, gen) && getActiveGatt(kind) === gatt) {
-                            dispatchNotifications(kind, gatt, ch, name, gen, busyRetryCount = 0)
+                            dispatchNotifications(
+                                kind = kind,
+                                gatt = gatt,
+                                characteristic = ch,
+                                fallbackName = name,
+                                gen = gen,
+                                busyRetryCount = 0,
+                                onImmediateEnabled = {
+                                    notificationsEnabled = true
+                                    enabledCharInstanceId = ch.instanceId
+                                }
+                            )
                         }
                     }
                     setConnectJob(kind, retryJob)
@@ -273,7 +363,8 @@ internal class BleGattChannelCallbackFactory(
         characteristic: BluetoothGattCharacteristic,
         fallbackName: String,
         gen: Int,
-        busyRetryCount: Int
+        busyRetryCount: Int,
+        onImmediateEnabled: () -> Unit
     ) {
         if (!BleGattSupport.hasConnectPermission(context) || !isCurrentGen(kind, gen)) return
         when (
@@ -285,13 +376,18 @@ internal class BleGattChannelCallbackFactory(
             )
         ) {
             DescriptorWriteDispatch.WRITING -> Unit
-            DescriptorWriteDispatch.NO_CCCD_NEEDED -> markChannelConnected(kind, fallbackName)
+            DescriptorWriteDispatch.NO_CCCD_NEEDED -> {
+                onImmediateEnabled()
+                markChannelConnected(kind, fallbackName)
+            }
             DescriptorWriteDispatch.BUSY -> {
                 if (busyRetryCount < 2) {
                     val job = scope.launch {
                         delay(GATT_SETTLE_DELAY_MS)
                         if (isCurrentGen(kind, gen) && getActiveGatt(kind) === gatt) {
-                            dispatchNotifications(kind, gatt, characteristic, fallbackName, gen, busyRetryCount + 1)
+                            dispatchNotifications(
+                                kind, gatt, characteristic, fallbackName, gen, busyRetryCount + 1, onImmediateEnabled
+                            )
                         }
                     }
                     setConnectJob(kind, job)

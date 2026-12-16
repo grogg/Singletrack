@@ -48,7 +48,6 @@ import com.example.domain.model.ActiveRideMetrics
 import com.example.ui.screens.KeepScreenAwakeEffect
 import com.example.domain.model.BleSensorUiState
 import com.example.domain.model.GeoPoint
-import com.example.domain.model.GpxNavigationState
 import com.example.domain.model.GpxWaypoint
 import com.example.domain.model.LocationPlace
 import com.example.domain.model.MeasurementUnit

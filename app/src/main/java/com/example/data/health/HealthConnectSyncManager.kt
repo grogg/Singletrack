@@ -190,7 +190,7 @@ class HealthConnectSyncManager(private val context: Context) {
                 ride.avgHeartRateBpm?.let { avgHr ->
                     append(", Avg HR: $avgHr bpm")
                 }
-                append(" (Recorded with Singletrack)")
+                append(" (Recorded with Singletrack MTB)")
             }
 
             val recordsToInsert = mutableListOf<Record>()

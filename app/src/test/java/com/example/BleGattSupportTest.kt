@@ -72,4 +72,13 @@ class BleGattSupportTest {
         assertFalse(BleGattSupport.isAuthRequiredGattStatus(133))
         assertFalse(BleGattSupport.refreshDeviceCache(null))
     }
+
+    @Test
+    fun `isMdlPlaceholderDeviceName detects mDL holder device variants`() {
+        assertTrue(BleGattSupport.isMdlPlaceholderDeviceName("mDL holder device"))
+        assertTrue(BleGattSupport.isMdlPlaceholderDeviceName("  MDL Holder Device  "))
+        assertFalse(BleGattSupport.isMdlPlaceholderDeviceName("Singletrack MTB"))
+        assertFalse(BleGattSupport.isMdlPlaceholderDeviceName("Pixel 9 Pro"))
+        assertFalse(BleGattSupport.isMdlPlaceholderDeviceName(null))
+    }
 }

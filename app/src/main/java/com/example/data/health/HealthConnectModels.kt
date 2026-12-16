@@ -1,9 +1,7 @@
 package com.example.data.health
 
 import androidx.compose.runtime.Immutable
-import com.example.domain.model.GeoPoint
 import com.example.domain.model.RecordedRide
-import com.example.domain.model.RideSample
 import kotlin.math.abs
 import kotlin.math.roundToInt
 

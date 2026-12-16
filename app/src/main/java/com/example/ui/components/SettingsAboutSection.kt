@@ -112,7 +112,7 @@ internal fun SettingsAboutSection() {
             items = listOf(
                 labeledLine(
                     "Health Connect / Connected Devices: ",
-                    "If you explicitly grant Health Connect permissions, Singletrack can sync recorded rides out and read heart rate, resting HR, calories, cadence, power, steps, and workouts from connected devices (such as Fitbit or Wear OS) strictly on-device."
+                    "If you explicitly grant Health Connect permissions, Singletrack can sync recorded rides out and read heart rate from connected devices (such as Fitbit or Wear OS) strictly on-device."
                 ),
                 labeledLine(
                     "GPX Export, Trail Share & Directions: ",

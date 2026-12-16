@@ -131,5 +131,6 @@ data class BleSensorUiState(
     val liveHeartRateBpm: Int? = null,
     val hrStatusMessage: String? = null,
     val connectedWearableName: String? = null,
-    val connectedWearableNeedsHrBroadcast: Boolean = false
+    val connectedWearableNeedsHrBroadcast: Boolean = false,
+    val localBluetoothDeviceName: String? = null
 )
