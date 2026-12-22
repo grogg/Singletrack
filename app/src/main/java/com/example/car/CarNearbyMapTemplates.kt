@@ -32,9 +32,18 @@ internal object CarNearbyMapTemplates {
         dataSource: CarTrailDataSource,
         selectedDifficulty: TrailDifficulty?,
         loadedTrails: List<Trail>,
-        onDifficultySelected: (TrailDifficulty?) -> Unit
+        onDifficultySelected: (TrailDifficulty?) -> Unit,
+        includeOfflineAction: Boolean = true
     ): ActionStrip {
+        val filterIcon = CarIcon.Builder(
+            IconCompat.createWithResource(carContext, R.drawable.ic_car_filter)
+        ).setTint(CarColor.DEFAULT).build()
+        val ridesIcon = CarIcon.Builder(
+            IconCompat.createWithResource(carContext, R.drawable.ic_car_rides)
+        ).setTint(CarColor.DEFAULT).build()
+
         val filterActionBuilder = Action.Builder()
+            .setIcon(filterIcon)
             .setTitle(selectedDifficulty?.label ?: carContext.getString(R.string.car_action_difficulty))
             .setOnClickListener {
                 CarTemplateHelpers.safePush(
@@ -51,11 +60,16 @@ internal object CarNearbyMapTemplates {
             filterActionBuilder.setFlags(Action.FLAG_PRIMARY)
         }
 
-        return ActionStrip.Builder()
+        // Car App design rules permit at most one label button per template action strip.
+        val stripBuilder = ActionStrip.Builder()
             .addAction(filterActionBuilder.build())
-            .addAction(
+        if (includeOfflineAction) {
+            val offlineIcon = CarIcon.Builder(
+                IconCompat.createWithResource(carContext, R.drawable.ic_car_offline)
+            ).setTint(CarColor.DEFAULT).build()
+            stripBuilder.addAction(
                 Action.Builder()
-                    .setTitle(carContext.getString(R.string.car_action_offline))
+                    .setIcon(offlineIcon)
                     .setOnClickListener {
                         CarTemplateHelpers.safePush(
                             screenManager,
@@ -64,9 +78,11 @@ internal object CarNearbyMapTemplates {
                     }
                     .build()
             )
+        }
+        return stripBuilder
             .addAction(
                 Action.Builder()
-                    .setTitle(carContext.getString(R.string.car_action_rides))
+                    .setIcon(ridesIcon)
                     .setOnClickListener {
                         CarTemplateHelpers.safePush(
                             screenManager,
@@ -123,14 +139,16 @@ internal object CarNearbyMapTemplates {
         carContext: CarContext,
         renderer: CarTrailMapSurfaceRenderer?,
         actionStrip: ActionStrip,
-        canShowLocationDot: Boolean
+        canShowLocationDot: Boolean,
+        title: CharSequence = carContext.getString(R.string.car_title_nearby_trails),
+        startHeaderAction: Action = Action.APP_ICON
     ): Template {
         if (renderer != null) {
             val loadingList = ListTemplate.Builder()
                 .setCompatHeader(
                     carContext = carContext,
-                    title = carContext.getString(R.string.car_title_nearby_trails),
-                    startHeaderAction = Action.APP_ICON
+                    title = title,
+                    startHeaderAction = startHeaderAction
                 )
                 .setLoading(true)
                 .build()
@@ -142,8 +160,8 @@ internal object CarNearbyMapTemplates {
         }
 
         return PlaceListMapTemplate.Builder()
-            .setTitle(carContext.getString(R.string.car_title_nearby_trails))
-            .setHeaderAction(Action.APP_ICON)
+            .setTitle(title)
+            .setHeaderAction(startHeaderAction)
             .setActionStrip(actionStrip)
             .setCurrentLocationEnabled(canShowLocationDot)
             .setLoading(true)
@@ -163,7 +181,8 @@ internal object CarNearbyMapTemplates {
         actionStrip: ActionStrip,
         canShowLocationDot: Boolean,
         onRefresh: () -> Unit,
-        onSelectTrail: (Trail) -> Unit
+        onSelectTrail: (Trail) -> Unit,
+        startHeaderAction: Action = Action.APP_ICON
     ): Template {
         val baseTitle = loaded.originLabel.trim().ifBlank {
             carContext.getString(R.string.car_title_nearby_trails)
@@ -188,7 +207,7 @@ internal object CarNearbyMapTemplates {
                 .setCompatHeader(
                     carContext = carContext,
                     title = title,
-                    startHeaderAction = Action.APP_ICON,
+                    startHeaderAction = startHeaderAction,
                     endAction = refreshAction
                 )
 
@@ -224,7 +243,7 @@ internal object CarNearbyMapTemplates {
 
         val builder = PlaceListMapTemplate.Builder()
             .setTitle(title)
-            .setHeaderAction(Action.APP_ICON)
+            .setHeaderAction(startHeaderAction)
             .setActionStrip(actionStrip)
             .setCurrentLocationEnabled(canShowLocationDot)
             .setOnContentRefreshListener(onRefresh)
@@ -284,19 +303,23 @@ internal object CarNearbyMapTemplates {
                                 if (approvedPermissions.isNotEmpty()) {
                                     onPermissionGranted()
                                 } else {
-                                    CarToast.makeText(
-                                        carContext,
-                                        carContext.getString(R.string.car_permission_phone_hint),
-                                        CarToast.LENGTH_LONG
-                                    ).show()
+                                    runCatching {
+                                        CarToast.makeText(
+                                            carContext,
+                                            carContext.getString(R.string.car_permission_phone_hint),
+                                            CarToast.LENGTH_LONG
+                                        ).show()
+                                    }
                                 }
                             }
                         }.onFailure {
-                            CarToast.makeText(
-                                carContext,
-                                carContext.getString(R.string.car_permission_phone_hint),
-                                CarToast.LENGTH_LONG
-                            ).show()
+                            runCatching {
+                                CarToast.makeText(
+                                    carContext,
+                                    carContext.getString(R.string.car_permission_phone_hint),
+                                    CarToast.LENGTH_LONG
+                                ).show()
+                            }
                         }
                     }
                     .build()

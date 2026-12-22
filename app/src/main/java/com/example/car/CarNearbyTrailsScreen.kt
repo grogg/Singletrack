@@ -1,6 +1,5 @@
 package com.example.car
 
-import androidx.car.app.AppManager
 import androidx.car.app.CarContext
 import androidx.car.app.Screen
 import androidx.car.app.model.Template
@@ -21,61 +20,46 @@ import kotlinx.coroutines.launch
 class CarNearbyTrailsScreen(
     carContext: CarContext,
     private val dataSource: CarTrailDataSource,
-    private val mapSurfaceRenderer: CarTrailMapSurfaceRenderer? = null
+    mapSurfaceRenderer: CarTrailMapSurfaceRenderer? = null
 ) : Screen(carContext), DefaultLifecycleObserver {
 
     private val screenScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var loadJob: Job? = null
-    private var geometryJob: Job? = null
     private var isLoading: Boolean = true
     private var feed: CarTrailFeed? = null
     private var selectedDifficulty: TrailDifficulty? = null
     private var selectedTrailKey: String? = null
 
-    private val hydratedTrails = LinkedHashMap<String, Trail>()
-    private val geometryAttemptedKeys = HashSet<String>()
-    private var ownedRenderer: CarTrailMapSurfaceRenderer? = null
+    private val mapHost = CarTrailMapSurfaceHost(
+        carContext = carContext,
+        dataSource = dataSource,
+        screenScope = screenScope,
+        injectedRenderer = mapSurfaceRenderer,
+        onTrailTapped = ::onTrailTappedOnMap,
+        onGeometryHydrated = { syncMapRenderer(recenterCamera = true) }
+    )
 
     init {
         lifecycle.addObserver(this)
     }
 
-    private fun supportsMapWithContent(): Boolean {
-        return runCatching { carContext.carAppApiLevel >= 7 }.getOrDefault(true)
-    }
-
-    private fun resolveRenderer(): CarTrailMapSurfaceRenderer? {
-        if (!supportsMapWithContent()) return null
-        mapSurfaceRenderer?.let { return it }
-        ownedRenderer?.let { return it }
-
-        val created = CarTrailMapSurfaceRenderer(
-            context = carContext,
-            isDarkMode = carContext.isDarkMode,
-            onTrailTapped = ::onTrailTappedOnMap
-        )
-        ownedRenderer = created
-        runCatching {
-            carContext.getCarService(AppManager::class.java).setSurfaceCallback(created)
-        }
-        return created
-    }
-
     override fun onCreate(owner: LifecycleOwner) {
-        resolveRenderer()
         loadTrails(forceRefresh = false, notifyTemplateUpdate = false)
     }
 
     override fun onResume(owner: LifecycleOwner) {
+        mapHost.reattachSurfaceIfCreated()
         syncMapRenderer(recenterCamera = false)
     }
 
     override fun onDestroy(owner: LifecycleOwner) {
         loadJob?.cancel()
-        geometryJob?.cancel()
+        mapHost.release()
         screenScope.cancel()
-        ownedRenderer?.release()
-        ownedRenderer = null
+    }
+
+    fun onCarDarkModeChanged(isDarkMode: Boolean) {
+        mapHost.updateDarkMode(isDarkMode)
     }
 
     fun setDifficultyFilter(difficulty: TrailDifficulty?) {
@@ -89,7 +73,7 @@ class CarNearbyTrailsScreen(
 
     fun onTrailTappedOnMap(trail: Trail) {
         if (selectedTrailKey == trail.osmKey) {
-            resolveRenderer()?.recenterOnSelectedTrail()
+            mapHost.resolveRenderer()?.recenterOnSelectedTrail()
             return
         }
         selectAndCenterTrail(trail)
@@ -98,7 +82,7 @@ class CarNearbyTrailsScreen(
     fun selectAndCenterTrail(trail: Trail) {
         selectedTrailKey = trail.osmKey
         syncMapRenderer(recenterCamera = true)
-        ensureTrailOutlineLoaded(trail)
+        mapHost.ensureTrailOutlineLoaded(trail)
         if (lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
             invalidate()
         }
@@ -106,13 +90,12 @@ class CarNearbyTrailsScreen(
 
     fun currentSelectedTrailKey(): String? = selectedTrailKey
 
-    fun activeMapRenderer(): CarTrailMapSurfaceRenderer? = resolveRenderer()
+    fun activeMapRenderer(): CarTrailMapSurfaceRenderer? = mapHost.resolveRenderer()
 
     fun loadTrails(forceRefresh: Boolean, notifyTemplateUpdate: Boolean = true) {
         loadJob?.cancel()
-        geometryJob?.cancel()
         if (forceRefresh) {
-            geometryAttemptedKeys.clear()
+            mapHost.clearGeometryAttempts()
         }
         isLoading = true
         if (notifyTemplateUpdate && lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
@@ -132,7 +115,9 @@ class CarNearbyTrailsScreen(
             feed = result
             isLoading = false
             syncSelectionAndMap(recenterCamera = true)
-            invalidate()
+            if (lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
+                invalidate()
+            }
         }
     }
 
@@ -147,12 +132,11 @@ class CarNearbyTrailsScreen(
             onDifficultySelected = ::setDifficultyFilter
         )
         val canShowLocationDot = dataSource.hasLocationPermission()
-        val renderer = resolveRenderer()
 
         if (isLoading && feed == null) {
             return CarNearbyMapTemplates.buildLoadingMapTemplate(
                 carContext = carContext,
-                renderer = renderer,
+                renderer = mapHost.resolveRenderer(),
                 actionStrip = actionStrip,
                 canShowLocationDot = canShowLocationDot
             )
@@ -163,12 +147,12 @@ class CarNearbyTrailsScreen(
                 carContext = carContext,
                 screenManager = screenManager,
                 loaded = currentFeed,
-                filteredTrails = filteredTrailsFor(currentFeed),
+                filteredTrails = mapHost.filteredTrailsFor(currentFeed, selectedDifficulty),
                 selectedTrailKey = selectedTrailKey,
                 selectedDifficulty = selectedDifficulty,
                 isLoading = isLoading,
                 unit = dataSource.currentMeasurementUnit(),
-                renderer = renderer,
+                renderer = mapHost.resolveRenderer(),
                 actionStrip = actionStrip,
                 canShowLocationDot = canShowLocationDot,
                 onRefresh = { loadTrails(forceRefresh = true) },
@@ -198,81 +182,41 @@ class CarNearbyTrailsScreen(
             )
             null -> CarNearbyMapTemplates.buildLoadingMapTemplate(
                 carContext = carContext,
-                renderer = renderer,
+                renderer = mapHost.resolveRenderer(),
                 actionStrip = actionStrip,
                 canShowLocationDot = canShowLocationDot
             )
         }
     }
 
-    private fun filteredTrailsFor(loaded: CarTrailFeed.Loaded): List<Trail> {
-        val hydrated = loaded.trails.map { hydratedTrails[it.osmKey] ?: it }
-        val activeDifficulty = selectedDifficulty ?: return hydrated
-        return hydrated.filter { it.difficulty == activeDifficulty }
-    }
-
-    private fun resolveSelectedTrailKey(filtered: List<Trail>): String? {
-        val validCurrent = selectedTrailKey?.takeIf { key -> filtered.any { it.osmKey == key } }
-        return validCurrent ?: filtered.firstOrNull()?.osmKey
-    }
-
     private fun syncSelectionAndMap(recenterCamera: Boolean) {
         val loaded = feed as? CarTrailFeed.Loaded ?: return
-        val filtered = filteredTrailsFor(loaded)
-        val nextKey = resolveSelectedTrailKey(filtered)
+        val filtered = mapHost.filteredTrailsFor(loaded, selectedDifficulty)
+        val nextKey = mapHost.resolveSelectedTrailKey(filtered, selectedTrailKey)
         val selectionChanged = selectedTrailKey != nextKey
         selectedTrailKey = nextKey
 
-        pushStateToRenderer(loaded, filtered, nextKey, recenterCamera = recenterCamera || selectionChanged)
-        filtered.firstOrNull { it.osmKey == nextKey }?.let(::ensureTrailOutlineLoaded)
+        mapHost.pushState(
+            loaded = loaded,
+            filtered = filtered,
+            selectedKey = nextKey,
+            hasLiveLocation = loaded.hasLiveLocation || dataSource.hasLocationPermission(),
+            recenterCamera = recenterCamera || selectionChanged
+        )
+        filtered.firstOrNull { it.osmKey == nextKey }?.let(mapHost::ensureTrailOutlineLoaded)
     }
 
     private fun syncMapRenderer(recenterCamera: Boolean) {
         val loaded = feed as? CarTrailFeed.Loaded ?: return
-        val filtered = filteredTrailsFor(loaded)
-        val nextKey = resolveSelectedTrailKey(filtered)
+        val filtered = mapHost.filteredTrailsFor(loaded, selectedDifficulty)
+        val nextKey = mapHost.resolveSelectedTrailKey(filtered, selectedTrailKey)
         selectedTrailKey = nextKey
-        pushStateToRenderer(loaded, filtered, nextKey, recenterCamera = recenterCamera)
-    }
-
-    private fun pushStateToRenderer(
-        loaded: CarTrailFeed.Loaded,
-        filtered: List<Trail>,
-        selectedKey: String?,
-        recenterCamera: Boolean
-    ) {
-        val renderer = resolveRenderer() ?: return
-        renderer.updateMapState(
-            trails = filtered,
-            selectedTrailKey = selectedKey,
-            originLat = loaded.originLat,
-            originLon = loaded.originLon,
+        mapHost.pushState(
+            loaded = loaded,
+            filtered = filtered,
+            selectedKey = nextKey,
             hasLiveLocation = loaded.hasLiveLocation || dataSource.hasLocationPermission(),
             recenterCamera = recenterCamera
         )
-    }
-
-    private fun ensureTrailOutlineLoaded(trail: Trail) {
-        if (trail.routeSegments.any { it.size >= 2 } || trail.geometry.size >= 2) return
-        if (!geometryAttemptedKeys.add(trail.osmKey)) return
-
-        geometryJob?.cancel()
-        geometryJob = screenScope.launch {
-            val points = try {
-                dataSource.loadTrailGeometry(trail)
-            } catch (ce: CancellationException) {
-                geometryAttemptedKeys.remove(trail.osmKey)
-                throw ce
-            } catch (_: Exception) {
-                emptyList()
-            }
-            if (points.size >= 2) {
-                hydratedTrails[trail.osmKey] = trail.copy(
-                    geometry = points,
-                    routeSegments = listOf(points)
-                )
-                syncMapRenderer(recenterCamera = trail.osmKey == selectedTrailKey)
-            }
-        }
     }
 }

@@ -63,11 +63,11 @@ class DefaultCarTrailDataSource(
 ) : CarTrailDataSource {
     private val carContext: CarContext? = context as? CarContext
     private val appContext = context.applicationContext
-    private val dao = SingletrackDatabase.getInstance(appContext).offlineTrailDao()
-    private val trailRepository = TrailRepository(dao)
-    private val rideRepository = RideRepository(dao)
-    private val locationProvider = LocationProvider(appContext)
-    private val preferences = AppPreferences(appContext)
+    private val dao by lazy { SingletrackDatabase.getInstance(appContext).offlineTrailDao() }
+    private val trailRepository by lazy { TrailRepository(dao) }
+    private val rideRepository by lazy { RideRepository(dao) }
+    private val locationProvider by lazy { LocationProvider(appContext) }
+    private val preferences by lazy { AppPreferences(appContext) }
 
     override fun hasLocationPermission(): Boolean = locationProvider.hasLocationPermission()
 
@@ -183,13 +183,20 @@ class DefaultCarTrailDataSource(
             referenceLat = refLat,
             referenceLon = refLon
         )
+        val userWithinRegion = cachedLocation is DeviceLocationResult.Success &&
+            GeoUtils.haversineMiles(
+                cachedLocation.lat,
+                cachedLocation.lon,
+                region.centerLat,
+                region.centerLon
+            ) <= region.radiusMiles.coerceAtLeast(1.0)
         return CarTrailFeed.Loaded(
             originLabel = region.name.ifBlank { "Offline Region" },
             originLat = region.centerLat,
             originLon = region.centerLon,
             trails = trails,
             isFromOfflineCache = true,
-            hasLiveLocation = locationPermissionGranted
+            hasLiveLocation = userWithinRegion
         )
     }
 

@@ -4,7 +4,6 @@ import android.annotation.SuppressLint
 import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.content.res.Configuration
-import androidx.car.app.AppManager
 import androidx.car.app.CarAppService
 import androidx.car.app.CarContext
 import androidx.car.app.Screen
@@ -40,15 +39,12 @@ class SingletrackCarSession(
     private val dataSourceFactory: (CarContext) -> CarTrailDataSource = { DefaultCarTrailDataSource(it) }
 ) : Session() {
 
-    private var mapSurfaceRenderer: CarTrailMapSurfaceRenderer? = null
     private var nearbyTrailsScreen: CarNearbyTrailsScreen? = null
 
     init {
         lifecycle.addObserver(
             object : DefaultLifecycleObserver {
                 override fun onDestroy(owner: LifecycleOwner) {
-                    mapSurfaceRenderer?.release()
-                    mapSurfaceRenderer = null
                     nearbyTrailsScreen = null
                 }
             }
@@ -56,21 +52,9 @@ class SingletrackCarSession(
     }
 
     override fun onCreateScreen(intent: Intent): Screen {
-        val renderer = CarTrailMapSurfaceRenderer(
-            context = carContext,
-            isDarkMode = carContext.isDarkMode,
-            onTrailTapped = { tappedTrail ->
-                nearbyTrailsScreen?.onTrailTappedOnMap(tappedTrail)
-            }
-        )
-        mapSurfaceRenderer = renderer
-        runCatching {
-            carContext.getCarService(AppManager::class.java).setSurfaceCallback(renderer)
-        }
         val screen = CarNearbyTrailsScreen(
             carContext = carContext,
-            dataSource = dataSourceFactory(carContext),
-            mapSurfaceRenderer = renderer
+            dataSource = dataSourceFactory(carContext)
         )
         nearbyTrailsScreen = screen
         return screen
@@ -78,6 +62,7 @@ class SingletrackCarSession(
 
     override fun onCarConfigurationChanged(newConfiguration: Configuration) {
         super.onCarConfigurationChanged(newConfiguration)
-        mapSurfaceRenderer?.updateDarkMode(carContext.isDarkMode)
+        CarTrailMapSurfaceHost.updateActiveDarkMode(carContext.isDarkMode)
+        nearbyTrailsScreen?.onCarDarkModeChanged(carContext.isDarkMode)
     }
 }

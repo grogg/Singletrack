@@ -10,6 +10,8 @@ import android.graphics.Path
 import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Typeface
+import android.text.TextPaint
+import android.text.TextUtils
 import com.example.data.repository.GeoUtils
 import com.example.domain.model.GeoPoint
 import com.example.domain.model.Trail
@@ -49,7 +51,7 @@ internal class CarMapSurfacePainter {
     }
     private val markerFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val markerStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
-    private val labelTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    private val labelTextPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
         typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
     }
     private val labelPillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
@@ -245,7 +247,7 @@ internal class CarMapSurfacePainter {
         scale: Float,
         isDarkMode: Boolean
     ) {
-        val label = trail.name.trim().ifBlank { "MTB Trail" }
+        val rawLabel = trail.name.trim().ifBlank { "MTB Trail" }
         val anchor = CarMapMath.trailCenterPoint(trail, cachedSegments) ?: return
         val ax = CarMapMath.projectLon(anchor.lon, z, cTileX, pivotX, baseTilePx)
         val ay = CarMapMath.projectLat(anchor.lat, z, cTileY, pivotY, baseTilePx)
@@ -254,6 +256,8 @@ internal class CarMapSurfacePainter {
         labelTextPaint.textAlign = Paint.Align.LEFT
         val padH = 12f * scale
         val padV = 7f * scale
+        val maxTextW = (viewport.width() - (16f * scale) - (padH * 2f)).coerceAtLeast(48f * scale)
+        val label = TextUtils.ellipsize(rawLabel, labelTextPaint, maxTextW, TextUtils.TruncateAt.END).toString()
         val textW = labelTextPaint.measureText(label)
         val fm = labelTextPaint.fontMetrics
         val textH = fm.descent - fm.ascent

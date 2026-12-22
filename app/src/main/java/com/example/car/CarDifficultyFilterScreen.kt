@@ -70,7 +70,7 @@ class CarDifficultyFilterScreen(
                     .addText(subtitle)
                     .setOnClickListener {
                         onDifficultySelected(difficulty)
-                        screenManager.pop()
+                        runCatching { screenManager.pop() }
                     }
                     .build()
             )

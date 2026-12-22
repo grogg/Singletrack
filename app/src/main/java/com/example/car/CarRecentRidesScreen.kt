@@ -71,7 +71,9 @@ class CarRecentRidesScreen(
                 emptyList()
             }
             isLoading = false
-            invalidate()
+            if (lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
+                invalidate()
+            }
         }
     }
 
@@ -106,7 +108,9 @@ class CarRecentRidesScreen(
                     .setTitle(title)
                     .addText(metricsLine)
                     .setOnClickListener {
-                        CarToast.makeText(carContext, metricsLine, CarToast.LENGTH_SHORT).show()
+                        runCatching {
+                            CarToast.makeText(carContext, metricsLine, CarToast.LENGTH_SHORT).show()
+                        }
                     }
                     .build()
             )

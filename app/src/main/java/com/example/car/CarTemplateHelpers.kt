@@ -34,7 +34,7 @@ import com.example.ui.components.FormatUtils
 internal object CarTemplateHelpers {
 
     private fun supportsHeaderApi(carContext: CarContext): Boolean =
-        runCatching { carContext.carAppApiLevel >= 5 }.getOrDefault(true)
+        runCatching { carContext.carAppApiLevel >= 5 }.getOrDefault(false)
 
     fun buildCompatHeader(
         title: CharSequence,
@@ -278,11 +278,13 @@ internal object CarTemplateHelpers {
         label: String
     ) {
         if (!isValidCoordinate(lat, lon)) {
-            CarToast.makeText(
-                carContext,
-                carContext.getString(R.string.car_navigation_unavailable_toast),
-                CarToast.LENGTH_LONG
-            ).show()
+            runCatching {
+                CarToast.makeText(
+                    carContext,
+                    carContext.getString(R.string.car_navigation_unavailable_toast),
+                    CarToast.LENGTH_LONG
+                ).show()
+            }
             return
         }
         val safeLabel = label.trim().ifBlank { "MTB Trailhead" }
@@ -292,11 +294,13 @@ internal object CarTemplateHelpers {
             carContext.startCarApp(navIntent)
         }.isSuccess
         if (!launched) {
-            CarToast.makeText(
-                carContext,
-                carContext.getString(R.string.car_navigation_unavailable_toast),
-                CarToast.LENGTH_LONG
-            ).show()
+            runCatching {
+                CarToast.makeText(
+                    carContext,
+                    carContext.getString(R.string.car_navigation_unavailable_toast),
+                    CarToast.LENGTH_LONG
+                ).show()
+            }
         }
     }
 }

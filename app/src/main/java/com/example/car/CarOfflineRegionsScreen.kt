@@ -61,7 +61,9 @@ class CarOfflineRegionsScreen(
                 emptyList()
             }
             isLoading = false
-            invalidate()
+            if (lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
+                invalidate()
+            }
         }
     }
 

@@ -3,12 +3,7 @@ package com.example.car
 import androidx.car.app.CarContext
 import androidx.car.app.Screen
 import androidx.car.app.model.Action
-import androidx.car.app.model.CarColor
-import androidx.car.app.model.CarLocation
 import androidx.car.app.model.MessageTemplate
-import androidx.car.app.model.Place
-import androidx.car.app.model.PlaceListMapTemplate
-import androidx.car.app.model.PlaceMarker
 import androidx.car.app.model.Template
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.Lifecycle
@@ -16,6 +11,8 @@ import androidx.lifecycle.LifecycleOwner
 import com.example.R
 import com.example.car.CarTemplateHelpers.setCompatHeader
 import com.example.domain.model.OfflineRegion
+import com.example.domain.model.Trail
+import com.example.domain.model.TrailDifficulty
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -27,7 +24,8 @@ import kotlinx.coroutines.launch
 class CarOfflineRegionTrailsScreen(
     carContext: CarContext,
     private val region: OfflineRegion,
-    private val dataSource: CarTrailDataSource
+    private val dataSource: CarTrailDataSource,
+    mapSurfaceRenderer: CarTrailMapSurfaceRenderer? = null
 ) : Screen(carContext), DefaultLifecycleObserver {
 
     private val screenScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -35,6 +33,17 @@ class CarOfflineRegionTrailsScreen(
     private var isLoading = true
     private var loadedFeed: CarTrailFeed.Loaded? = null
     private var errorMessage: String? = null
+    private var selectedDifficulty: TrailDifficulty? = null
+    private var selectedTrailKey: String? = null
+
+    private val mapHost = CarTrailMapSurfaceHost(
+        carContext = carContext,
+        dataSource = dataSource,
+        screenScope = screenScope,
+        injectedRenderer = mapSurfaceRenderer,
+        onTrailTapped = ::onTrailTappedOnMap,
+        onGeometryHydrated = { syncMapRenderer(recenterCamera = true) }
+    )
 
     init {
         lifecycle.addObserver(this)
@@ -44,10 +53,46 @@ class CarOfflineRegionTrailsScreen(
         loadTrails(notifyTemplateUpdate = false)
     }
 
+    override fun onResume(owner: LifecycleOwner) {
+        mapHost.reattachSurfaceIfCreated()
+        syncMapRenderer(recenterCamera = false)
+    }
+
     override fun onDestroy(owner: LifecycleOwner) {
         loadJob?.cancel()
+        mapHost.release()
         screenScope.cancel()
     }
+
+    fun setDifficultyFilter(difficulty: TrailDifficulty?) {
+        if (selectedDifficulty == difficulty) return
+        selectedDifficulty = difficulty
+        syncSelectionAndMap(recenterCamera = true)
+        if (lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
+            invalidate()
+        }
+    }
+
+    fun onTrailTappedOnMap(trail: Trail) {
+        if (selectedTrailKey == trail.osmKey) {
+            mapHost.resolveRenderer()?.recenterOnSelectedTrail()
+            return
+        }
+        selectAndCenterTrail(trail)
+    }
+
+    fun selectAndCenterTrail(trail: Trail) {
+        selectedTrailKey = trail.osmKey
+        syncMapRenderer(recenterCamera = true)
+        mapHost.ensureTrailOutlineLoaded(trail)
+        if (lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
+            invalidate()
+        }
+    }
+
+    fun currentSelectedTrailKey(): String? = selectedTrailKey
+
+    fun activeMapRenderer(): CarTrailMapSurfaceRenderer? = mapHost.resolveRenderer()
 
     private fun loadTrails(notifyTemplateUpdate: Boolean = true) {
         loadJob?.cancel()
@@ -85,7 +130,10 @@ class CarOfflineRegionTrailsScreen(
                 }
             }
             isLoading = false
-            invalidate()
+            syncSelectionAndMap(recenterCamera = true)
+            if (lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
+                invalidate()
+            }
         }
     }
 
@@ -93,8 +141,6 @@ class CarOfflineRegionTrailsScreen(
         val regionTitle = region.name.trim().ifBlank {
             carContext.getString(R.string.car_title_offline_regions)
         }
-        val canShowLocationDot = dataSource.hasLocationPermission()
-
         val currentError = errorMessage
         if (!isLoading && currentError != null && loadedFeed == null) {
             return MessageTemplate.Builder(currentError)
@@ -109,43 +155,75 @@ class CarOfflineRegionTrailsScreen(
                 .build()
         }
 
-        val builder = PlaceListMapTemplate.Builder()
-            .setTitle(regionTitle)
-            .setHeaderAction(Action.BACK)
-            .setCurrentLocationEnabled(canShowLocationDot)
-            .setOnContentRefreshListener { loadTrails() }
-
-        val currentFeed = loadedFeed
-        if (isLoading || currentFeed == null) {
-            return builder.setLoading(true).build()
-        }
-
-        val unit = dataSource.currentMeasurementUnit()
-        val itemList = CarTemplateHelpers.buildTrailPlaceItemList(
+        val actionStrip = CarNearbyMapTemplates.buildMainActionStrip(
             carContext = carContext,
-            trails = currentFeed.trails,
-            unit = unit,
-            emptyMessage = carContext.getString(R.string.car_empty_nearby_trails),
-            onTrailSelected = { trail ->
-                CarTemplateHelpers.safePush(
-                    screenManager,
-                    CarTrailDetailScreen(carContext, trail, unit)
-                )
-            }
+            screenManager = screenManager,
+            dataSource = dataSource,
+            selectedDifficulty = selectedDifficulty,
+            loadedTrails = loadedFeed?.trails.orEmpty(),
+            onDifficultySelected = ::setDifficultyFilter,
+            includeOfflineAction = false
         )
-        if (CarTemplateHelpers.isValidCoordinate(currentFeed.originLat, currentFeed.originLon)) {
-            val anchor = Place.Builder(CarLocation.create(currentFeed.originLat, currentFeed.originLon))
-                .setMarker(
-                    PlaceMarker.Builder()
-                        .setColor(CarColor.SECONDARY)
-                        .build()
-                )
-                .build()
-            builder.setAnchor(anchor)
+        val canShowLocationDot = dataSource.hasLocationPermission()
+        val currentFeed = loadedFeed
+
+        if (currentFeed == null) {
+            return CarNearbyMapTemplates.buildLoadingMapTemplate(
+                carContext = carContext,
+                renderer = mapHost.resolveRenderer(),
+                actionStrip = actionStrip,
+                canShowLocationDot = canShowLocationDot,
+                title = regionTitle,
+                startHeaderAction = Action.BACK
+            )
         }
 
-        return builder
-            .setItemList(itemList)
-            .build()
+        return CarNearbyMapTemplates.buildLoadedMapTemplate(
+            carContext = carContext,
+            screenManager = screenManager,
+            loaded = currentFeed,
+            filteredTrails = mapHost.filteredTrailsFor(currentFeed, selectedDifficulty),
+            selectedTrailKey = selectedTrailKey,
+            selectedDifficulty = selectedDifficulty,
+            isLoading = isLoading,
+            unit = dataSource.currentMeasurementUnit(),
+            renderer = mapHost.resolveRenderer(),
+            actionStrip = actionStrip,
+            canShowLocationDot = canShowLocationDot,
+            onRefresh = { loadTrails() },
+            onSelectTrail = ::selectAndCenterTrail,
+            startHeaderAction = Action.BACK
+        )
+    }
+
+    private fun syncSelectionAndMap(recenterCamera: Boolean) {
+        val loaded = loadedFeed ?: return
+        val filtered = mapHost.filteredTrailsFor(loaded, selectedDifficulty)
+        val nextKey = mapHost.resolveSelectedTrailKey(filtered, selectedTrailKey)
+        val selectionChanged = selectedTrailKey != nextKey
+        selectedTrailKey = nextKey
+
+        mapHost.pushState(
+            loaded = loaded,
+            filtered = filtered,
+            selectedKey = nextKey,
+            hasLiveLocation = loaded.hasLiveLocation,
+            recenterCamera = recenterCamera || selectionChanged
+        )
+        filtered.firstOrNull { it.osmKey == nextKey }?.let(mapHost::ensureTrailOutlineLoaded)
+    }
+
+    private fun syncMapRenderer(recenterCamera: Boolean) {
+        val loaded = loadedFeed ?: return
+        val filtered = mapHost.filteredTrailsFor(loaded, selectedDifficulty)
+        val nextKey = mapHost.resolveSelectedTrailKey(filtered, selectedTrailKey)
+        selectedTrailKey = nextKey
+        mapHost.pushState(
+            loaded = loaded,
+            filtered = filtered,
+            selectedKey = nextKey,
+            hasLiveLocation = loaded.hasLiveLocation,
+            recenterCamera = recenterCamera
+        )
     }
 }

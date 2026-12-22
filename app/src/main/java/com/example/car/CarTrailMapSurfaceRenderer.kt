@@ -1,6 +1,7 @@
 package com.example.car
 
 import android.content.Context
+import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Rect
 import android.os.Handler
@@ -326,6 +327,8 @@ class CarTrailMapSurfaceRenderer(
         val canvas = runCatching { surface.lockCanvas(null) }.getOrNull() ?: return
         try {
             drawFrame(canvas, w, h, dpi)
+        } catch (_: Throwable) {
+            // Avoid propagating transient host surface or bitmap draw errors to the main looper.
         } finally {
             runCatching { surface.unlockCanvasAndPost(canvas) }
         }
@@ -415,7 +418,7 @@ class CarTrailMapSurfaceRenderer(
             for (tx in minX..maxX) {
                 val wrappedX = ((tx % nInt) + nInt) % nInt
                 val cached = tileLoader.getCachedAndroidBitmap(tileZoom, wrappedX, ty)
-                if (cached != null && !cached.isRecycled) {
+                if (cached != null && !cached.isRecycled && cached.config != Bitmap.Config.HARDWARE) {
                     val left = pivotX + ((tx - cTileX) * renderedTilePx).toFloat()
                     val top = pivotY + ((ty - cTileY) * renderedTilePx).toFloat()
                     painter.tileDestRect.set(left, top, left + renderedTilePx + 0.75f, top + renderedTilePx + 0.75f)
