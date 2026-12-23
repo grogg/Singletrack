@@ -8,10 +8,12 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import java.util.WeakHashMap
 
 /**
- * Shared surface-callback lifecycle, trail selection, and outline-hydration helper
- * for Android Auto map screens ([CarNearbyTrailsScreen] and [CarOfflineRegionTrailsScreen]).
+ * Shares a single session-scoped [CarTrailMapSurfaceRenderer] across Android Auto map screens
+ * ([CarNearbyTrailsScreen] and [CarOfflineRegionTrailsScreen]) so `AppManager.setSurfaceCallback`
+ * is registered once per session and never drops `SurfaceContainer` or gesture callbacks on navigation.
  */
 internal class CarTrailMapSurfaceHost(
     private val carContext: CarContext,
@@ -21,7 +23,7 @@ internal class CarTrailMapSurfaceHost(
     private val onTrailTapped: (Trail) -> Unit,
     private val onGeometryHydrated: () -> Unit
 ) {
-    private var ownedRenderer: CarTrailMapSurfaceRenderer? = null
+    private val ownerToken = Any()
     private var geometryJob: Job? = null
     private val hydratedTrails = LinkedHashMap<String, Trail>()
     private val geometryAttemptedKeys = HashSet<String>()
@@ -30,35 +32,37 @@ internal class CarTrailMapSurfaceHost(
         return runCatching { carContext.carAppApiLevel >= 7 }.getOrDefault(false)
     }
 
+    /**
+     * Returns the active renderer for this session (or the test-injected renderer) and ensures
+     * this screen receives map-tap events without replacing `AppManager`'s registered callback.
+     */
     fun resolveRenderer(): CarTrailMapSurfaceRenderer? {
         if (!supportsMapWithContent()) return null
-        injectedRenderer?.let { return it }
-        ownedRenderer?.let {
-            attachIfNeeded(it)
-            return it
+        val renderer = injectedRenderer ?: getOrCreateSessionRenderer(carContext)
+        renderer.updateDarkMode(carContext.isDarkMode)
+        if (activeOwnerFor(renderer) === ownerToken) {
+            renderer.setOnTrailTappedListener(onTrailTapped)
         }
-
-        val created = CarTrailMapSurfaceRenderer(
-            context = carContext,
-            isDarkMode = carContext.isDarkMode,
-            onTrailTapped = onTrailTapped
-        )
-        ownedRenderer = created
-        attachIfNeeded(created)
-        return created
+        return renderer
     }
 
-    fun reattachSurfaceIfCreated() {
-        if (!supportsMapWithContent()) return
-        val existing = injectedRenderer ?: ownedRenderer ?: return
-        existing.updateDarkMode(carContext.isDarkMode)
-        if (injectedRenderer == null) {
-            attachIfNeeded(existing)
-        }
+    /**
+     * Claims ownership of the session renderer for this screen. Returns `true` when ownership
+     * transferred from another screen so callers know to push their trails and recenter.
+     */
+    fun claimSurface(): Boolean {
+        if (!supportsMapWithContent()) return false
+        val renderer = injectedRenderer ?: getOrCreateSessionRenderer(carContext)
+        val transferred = setActiveOwner(renderer, ownerToken)
+        renderer.updateDarkMode(carContext.isDarkMode)
+        renderer.setOnTrailTappedListener(onTrailTapped)
+        return transferred
     }
 
     fun updateDarkMode(isDarkMode: Boolean) {
-        (injectedRenderer ?: ownedRenderer)?.updateDarkMode(isDarkMode)
+        if (!supportsMapWithContent()) return
+        val renderer = injectedRenderer ?: sessionRenderers[carContext]?.renderer ?: return
+        renderer.updateDarkMode(isDarkMode)
     }
 
     fun clearGeometryAttempts() {
@@ -68,11 +72,10 @@ internal class CarTrailMapSurfaceHost(
 
     fun release() {
         geometryJob?.cancel()
-        ownedRenderer?.let { renderer ->
-            detachIfActive(carContext, renderer)
-            renderer.release()
+        val renderer = injectedRenderer ?: sessionRenderers[carContext]?.renderer ?: return
+        if (clearOwnerIfMatches(renderer, ownerToken)) {
+            renderer.setOnTrailTappedListener {}
         }
-        ownedRenderer = null
     }
 
     fun filteredTrailsFor(
@@ -96,6 +99,7 @@ internal class CarTrailMapSurfaceHost(
         hasLiveLocation: Boolean,
         recenterCamera: Boolean
     ) {
+        val transferred = claimSurface()
         val renderer = resolveRenderer() ?: return
         renderer.updateMapState(
             trails = filtered,
@@ -103,7 +107,7 @@ internal class CarTrailMapSurfaceHost(
             originLat = loaded.originLat,
             originLon = loaded.originLon,
             hasLiveLocation = hasLiveLocation,
-            recenterCamera = recenterCamera
+            recenterCamera = recenterCamera || transferred
         )
     }
 
@@ -131,28 +135,66 @@ internal class CarTrailMapSurfaceHost(
         }
     }
 
-    private fun attachIfNeeded(renderer: CarTrailMapSurfaceRenderer) {
-        if (activeSurfaceCallback === renderer) return
-        activeSurfaceCallback = renderer
-        runCatching {
-            carContext.getCarService(AppManager::class.java).setSurfaceCallback(renderer)
-        }
-    }
-
     companion object {
-        @Volatile
-        private var activeSurfaceCallback: CarTrailMapSurfaceRenderer? = null
+        private class SessionSurfaceEntry(
+            val renderer: CarTrailMapSurfaceRenderer,
+            var ownerToken: Any? = null
+        )
 
-        private fun detachIfActive(carContext: CarContext, renderer: CarTrailMapSurfaceRenderer) {
-            if (activeSurfaceCallback !== renderer) return
-            activeSurfaceCallback = null
+        private val sessionRenderers = WeakHashMap<CarContext, SessionSurfaceEntry>()
+        private val injectedOwners = WeakHashMap<CarTrailMapSurfaceRenderer, Any>()
+
+        private fun getOrCreateSessionRenderer(carContext: CarContext): CarTrailMapSurfaceRenderer {
+            sessionRenderers[carContext]?.let { return it.renderer }
+            val created = CarTrailMapSurfaceRenderer(
+                context = carContext,
+                isDarkMode = carContext.isDarkMode
+            )
+            sessionRenderers[carContext] = SessionSurfaceEntry(renderer = created)
+            runCatching {
+                carContext.getCarService(AppManager::class.java).setSurfaceCallback(created)
+            }
+            return created
+        }
+
+        private fun activeOwnerFor(renderer: CarTrailMapSurfaceRenderer): Any? {
+            sessionRenderers.values.firstOrNull { it.renderer === renderer }?.let { return it.ownerToken }
+            return injectedOwners[renderer]
+        }
+
+        private fun setActiveOwner(renderer: CarTrailMapSurfaceRenderer, token: Any): Boolean {
+            val entry = sessionRenderers.values.firstOrNull { it.renderer === renderer }
+            if (entry != null) {
+                val changed = entry.ownerToken !== token
+                entry.ownerToken = token
+                return changed
+            }
+            val previous = injectedOwners.put(renderer, token)
+            return previous !== token
+        }
+
+        private fun clearOwnerIfMatches(renderer: CarTrailMapSurfaceRenderer, token: Any): Boolean {
+            val entry = sessionRenderers.values.firstOrNull { it.renderer === renderer }
+            if (entry != null) {
+                if (entry.ownerToken !== token) return false
+                entry.ownerToken = null
+                return true
+            }
+            if (injectedOwners[renderer] !== token) return false
+            injectedOwners.remove(renderer)
+            return true
+        }
+
+        fun updateActiveDarkMode(carContext: CarContext, isDarkMode: Boolean) {
+            sessionRenderers[carContext]?.renderer?.updateDarkMode(isDarkMode)
+        }
+
+        fun releaseSession(carContext: CarContext) {
+            val entry = sessionRenderers.remove(carContext) ?: return
             runCatching {
                 carContext.getCarService(AppManager::class.java).setSurfaceCallback(null)
             }
-        }
-
-        fun updateActiveDarkMode(isDarkMode: Boolean) {
-            activeSurfaceCallback?.updateDarkMode(isDarkMode)
+            entry.renderer.release()
         }
     }
 }

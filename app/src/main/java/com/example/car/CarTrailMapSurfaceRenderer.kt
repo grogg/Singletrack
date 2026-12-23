@@ -38,8 +38,12 @@ class CarTrailMapSurfaceRenderer(
     context: Context,
     private var isDarkMode: Boolean = false,
     private val tileLoader: TopoTileLoader = TopoTileLoader(context),
-    private val onTrailTapped: (Trail) -> Unit = {}
+    private var onTrailTapped: (Trail) -> Unit = {}
 ) : SurfaceCallback {
+
+    fun setOnTrailTappedListener(listener: (Trail) -> Unit) {
+        onTrailTapped = listener
+    }
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -95,27 +99,29 @@ class CarTrailMapSurfaceRenderer(
     }
 
     override fun onScroll(distanceX: Float, distanceY: Float) {
+        if (!distanceX.isFinite() || !distanceY.isFinite()) return
         val container = surfaceContainer ?: return
         val baseTilePx = CarMapMath.computeBaseTilePx(container.dpi)
         val z = cameraState.zoom.toDouble()
         val nextTileX = WebMercatorUtils.lonToTileX(cameraState.centerLon, z) + (distanceX / baseTilePx)
         val nextTileY = WebMercatorUtils.latToTileY(cameraState.centerLat, z) + (distanceY / baseTilePx)
-        cameraState = cameraState.copy(
-            centerLat = WebMercatorUtils.tileYToLat(nextTileY, z),
-            centerLon = WebMercatorUtils.tileXToLon(nextTileX, z)
-        )
+        val nextLat = WebMercatorUtils.tileYToLat(nextTileY, z)
+        val nextLon = WebMercatorUtils.tileXToLon(nextTileX, z)
+        if (!CarTemplateHelpers.isValidCoordinate(nextLat, nextLon)) return
+        cameraState = cameraState.copy(centerLat = nextLat, centerLon = nextLon)
         userAdjustedCamera = true
         scheduleRedraw()
     }
 
     override fun onFling(velocityX: Float, velocityY: Float) {
+        if (!velocityX.isFinite() || !velocityY.isFinite()) return
         val stepX = (-velocityX * 0.08f).coerceIn(-360f, 360f)
         val stepY = (-velocityY * 0.08f).coerceIn(-240f, 240f)
         onScroll(stepX, stepY)
     }
 
     override fun onScale(focusX: Float, focusY: Float, scaleFactor: Float) {
-        if (!scaleFactor.isFinite() || scaleFactor <= 0f) return
+        if (!focusX.isFinite() || !focusY.isFinite() || !scaleFactor.isFinite() || scaleFactor <= 0f) return
         val container = surfaceContainer ?: return
         val w = container.width.takeIf { it > 0 } ?: CarMapMath.DEFAULT_SURFACE_WIDTH
         val h = container.height.takeIf { it > 0 } ?: CarMapMath.DEFAULT_SURFACE_HEIGHT
@@ -137,12 +143,11 @@ class CarTrailMapSurfaceRenderer(
         val nextZoomD = newZoom.toDouble()
         val nextCenterX = WebMercatorUtils.lonToTileX(focalLon, nextZoomD) - ((focusX - pivotX) / baseTilePx)
         val nextCenterY = WebMercatorUtils.latToTileY(focalLat, nextZoomD) - ((focusY - pivotY) / baseTilePx)
+        val nextLat = WebMercatorUtils.tileYToLat(nextCenterY, nextZoomD)
+        val nextLon = WebMercatorUtils.tileXToLon(nextCenterX, nextZoomD)
+        if (!CarTemplateHelpers.isValidCoordinate(nextLat, nextLon)) return
 
-        cameraState = MapCameraState(
-            centerLat = WebMercatorUtils.tileYToLat(nextCenterY, nextZoomD),
-            centerLon = WebMercatorUtils.tileXToLon(nextCenterX, nextZoomD),
-            zoom = newZoom
-        )
+        cameraState = MapCameraState(centerLat = nextLat, centerLon = nextLon, zoom = newZoom)
         userAdjustedCamera = true
         scheduleRedraw()
     }
@@ -266,8 +271,10 @@ class CarTrailMapSurfaceRenderer(
         tileFetchJob?.cancel()
         activeTileFetchSpecs = emptySet()
         mainHandler.removeCallbacks(drawRunnable)
+        redrawScheduled = false
         scope.cancel()
         surfaceContainer = null
+        onTrailTapped = {}
     }
 
     private fun selectedTrail(): Trail? {

@@ -972,6 +972,104 @@ class SingletrackCarAppRobolectricTest {
         renderer.release()
     }
 
+    @Test
+    fun `switching between current location map and offline map reuses one session surface renderer and preserves scrolling`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val testCarContext = createTestCarContext(context, apiLevel = 7)
+        val nearbyTrail = sampleTrailWithGeometry(
+            key = "way/nearby",
+            name = "Amasa Back",
+            difficulty = TrailDifficulty.ADVANCED,
+            points = listOf(GeoPoint(38.5450, -109.5900), GeoPoint(38.5550, -109.5800))
+        )
+        val offlineTrail = sampleTrailWithGeometry(
+            key = "way/offline",
+            name = "Slaughter Pen",
+            difficulty = TrailDifficulty.INTERMEDIATE,
+            points = listOf(GeoPoint(36.3700, -94.2100), GeoPoint(36.3800, -94.2000))
+        )
+        val region = OfflineRegion(
+            id = "region_bentonville",
+            name = "Bentonville",
+            centerLat = 36.3750,
+            centerLon = -94.2050,
+            radiusMiles = 15.0,
+            trailCount = 1,
+            downloadedAtMillis = 1700000000000L,
+            approxSizeBytes = 16_000L,
+            hasFullGeometry = true
+        )
+        val fakeDataSource = FakeCarTrailDataSource(
+            nearbyFeed = CarTrailFeed.Loaded(
+                originLabel = "Moab, UT",
+                originLat = 38.5733,
+                originLon = -109.5498,
+                trails = listOf(nearbyTrail),
+                isFromOfflineCache = false,
+                hasLiveLocation = true
+            ),
+            offlineRegionFeed = CarTrailFeed.Loaded(
+                originLabel = "Bentonville",
+                originLat = region.centerLat,
+                originLon = region.centerLon,
+                trails = listOf(offlineTrail),
+                isFromOfflineCache = true,
+                hasLiveLocation = false
+            )
+        )
+
+        val session = SingletrackCarSession { fakeDataSource }
+        val sessionController = SessionController(session, testCarContext, Intent())
+        sessionController.moveToState(Lifecycle.State.RESUMED)
+        val nearbyScreen = testCarContext.getCarService(ScreenManager::class.java).top as CarNearbyTrailsScreen
+        val nearbyController = ScreenController(nearbyScreen)
+        nearbyController.moveToState(Lifecycle.State.RESUMED)
+        Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+
+        val sharedRenderer = nearbyScreen.activeMapRenderer()
+        assertNotNull(sharedRenderer)
+        sharedRenderer!!.onSurfaceAvailable(SurfaceContainer(null, 1280, 720, 160))
+        sharedRenderer.onVisibleAreaChanged(Rect(520, 72, 1256, 688))
+        assertEquals(38.5500, sharedRenderer.currentCameraState().centerLat, 0.002)
+
+        // Open downloaded offline map screen (without injecting a renderer).
+        val offlineScreen = CarOfflineRegionTrailsScreen(testCarContext, region, fakeDataSource)
+        val offlineController = ScreenController(offlineScreen)
+        offlineController.moveToState(Lifecycle.State.RESUMED)
+        Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+
+        assertTrue(
+            "Expected offline map screen to reuse the session renderer instead of replacing SurfaceCallback",
+            offlineScreen.activeMapRenderer() === sharedRenderer
+        )
+        assertEquals(36.3750, sharedRenderer.currentCameraState().centerLat, 0.002)
+
+        // Scrolling on offline map must move the camera (surfaceContainer must stay attached).
+        val offlineLonBefore = sharedRenderer.currentCameraState().centerLon
+        sharedRenderer.onScroll(120f, 0f)
+        assertTrue(sharedRenderer.currentCameraState().centerLon > offlineLonBefore)
+
+        // Non-finite gestures must be ignored cleanly.
+        val stableBeforeBadGesture = sharedRenderer.currentCameraState()
+        sharedRenderer.onScroll(Float.NaN, 10f)
+        sharedRenderer.onFling(Float.POSITIVE_INFINITY, 0f)
+        assertEquals(stableBeforeBadGesture, sharedRenderer.currentCameraState())
+
+        // Pop offline map and resume nearby map -> same renderer, nearby camera restored, scroll still works.
+        offlineController.moveToState(Lifecycle.State.DESTROYED)
+        nearbyController.moveToState(Lifecycle.State.STARTED)
+        nearbyController.moveToState(Lifecycle.State.RESUMED)
+        Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+
+        assertTrue(nearbyScreen.activeMapRenderer() === sharedRenderer)
+        assertEquals(38.5500, sharedRenderer.currentCameraState().centerLat, 0.002)
+        val nearbyLonBefore = sharedRenderer.currentCameraState().centerLon
+        sharedRenderer.onScroll(-120f, 0f)
+        assertTrue(sharedRenderer.currentCameraState().centerLon < nearbyLonBefore)
+
+        sessionController.moveToState(Lifecycle.State.DESTROYED)
+    }
+
     private fun waitForLoadedMapTemplate(screen: CarOfflineRegionTrailsScreen): MapWithContentTemplate {
         val deadline = System.currentTimeMillis() + 5_000L
         while (System.currentTimeMillis() < deadline) {

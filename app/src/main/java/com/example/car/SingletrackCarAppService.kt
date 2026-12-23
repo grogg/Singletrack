@@ -45,6 +45,7 @@ class SingletrackCarSession(
         lifecycle.addObserver(
             object : DefaultLifecycleObserver {
                 override fun onDestroy(owner: LifecycleOwner) {
+                    CarTrailMapSurfaceHost.releaseSession(carContext)
                     nearbyTrailsScreen = null
                 }
             }
@@ -62,7 +63,7 @@ class SingletrackCarSession(
 
     override fun onCarConfigurationChanged(newConfiguration: Configuration) {
         super.onCarConfigurationChanged(newConfiguration)
-        CarTrailMapSurfaceHost.updateActiveDarkMode(carContext.isDarkMode)
+        CarTrailMapSurfaceHost.updateActiveDarkMode(carContext, carContext.isDarkMode)
         nearbyTrailsScreen?.onCarDarkModeChanged(carContext.isDarkMode)
     }
 }

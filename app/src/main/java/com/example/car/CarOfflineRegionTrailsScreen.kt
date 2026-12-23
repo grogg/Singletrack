@@ -54,8 +54,8 @@ class CarOfflineRegionTrailsScreen(
     }
 
     override fun onResume(owner: LifecycleOwner) {
-        mapHost.reattachSurfaceIfCreated()
-        syncMapRenderer(recenterCamera = false)
+        val tookOwnership = mapHost.claimSurface()
+        syncMapRenderer(recenterCamera = tookOwnership)
     }
 
     override fun onDestroy(owner: LifecycleOwner) {
