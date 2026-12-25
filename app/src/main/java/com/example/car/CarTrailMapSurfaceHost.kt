@@ -2,6 +2,7 @@ package com.example.car
 
 import androidx.car.app.AppManager
 import androidx.car.app.CarContext
+import com.example.domain.model.GeoPoint
 import com.example.domain.model.Trail
 import com.example.domain.model.TrailDifficulty
 import kotlinx.coroutines.CancellationException
@@ -28,6 +29,7 @@ internal class CarTrailMapSurfaceHost(
     private var locateJob: Job? = null
     private val hydratedTrails = LinkedHashMap<String, Trail>()
     private val geometryAttemptedKeys = HashSet<String>()
+    private var resolvedUserLocation: GeoPoint? = null
 
     fun supportsMapWithContent(): Boolean {
         return runCatching { carContext.carAppApiLevel >= 7 }.getOrDefault(false)
@@ -103,34 +105,69 @@ internal class CarTrailMapSurfaceHost(
     ) {
         val transferred = claimSurface()
         val renderer = resolveRenderer() ?: return
+        val hasPerm = dataSource.hasLocationPermission()
+        val feedUser = if (loaded.userLat != null && loaded.userLon != null &&
+            CarTemplateHelpers.isValidCoordinate(loaded.userLat, loaded.userLon)
+        ) {
+            GeoPoint(loaded.userLat, loaded.userLon).also { resolvedUserLocation = it }
+        } else {
+            if (!hasPerm) resolvedUserLocation = null
+            resolvedUserLocation
+        }
         renderer.updateMapState(
             trails = filtered,
             selectedTrailKey = selectedKey,
             originLat = loaded.originLat,
             originLon = loaded.originLon,
-            hasLiveLocation = hasLiveLocation,
+            hasLiveLocation = hasLiveLocation || feedUser != null,
             recenterCamera = recenterCamera || transferred,
-            userLat = loaded.userLat,
-            userLon = loaded.userLon
+            userLat = feedUser?.lat,
+            userLon = feedUser?.lon,
+            clearUserLocation = !hasPerm && feedUser == null
         )
+    }
+
+    fun prefetchUserLocationIfMissing() {
+        val renderer = resolveRenderer() ?: return
+        if (renderer.hasExplicitUserLocation() || resolvedUserLocation != null) return
+        if (!dataSource.hasLocationPermission() || locateJob?.isActive == true) return
+        launchUserLocationLookup(renderer, recenterOnFound = false)
     }
 
     fun centerOnUserLocation() {
         val renderer = resolveRenderer() ?: return
-        renderer.recenterOnUserLocation()
-        if (!renderer.hasExplicitUserLocation() && dataSource.hasLocationPermission()) {
+        val cached = resolvedUserLocation
+        if (cached != null) {
+            renderer.updateUserLocation(cached.lat, cached.lon, recenter = true)
+            return
+        }
+        if (renderer.hasExplicitUserLocation()) {
+            renderer.recenterOnUserLocation()
+            return
+        }
+        if (dataSource.hasLocationPermission()) {
             locateJob?.cancel()
-            locateJob = screenScope.launch {
-                val userPoint = try {
-                    dataSource.getLastKnownUserLocation()
-                } catch (ce: CancellationException) {
-                    throw ce
-                } catch (_: Exception) {
-                    null
-                } ?: return@launch
-                if (activeOwnerFor(renderer) === ownerToken) {
-                    renderer.updateUserLocation(userPoint.lat, userPoint.lon, recenter = true)
-                }
+            launchUserLocationLookup(renderer, recenterOnFound = true)
+        } else {
+            renderer.recenterOnUserLocation()
+        }
+    }
+
+    private fun launchUserLocationLookup(renderer: CarTrailMapSurfaceRenderer, recenterOnFound: Boolean) {
+        locateJob = screenScope.launch {
+            val userPoint = try {
+                dataSource.resolveUserLocation()
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Exception) {
+                null
+            }
+            if (activeOwnerFor(renderer) !== ownerToken) return@launch
+            if (userPoint != null && CarTemplateHelpers.isValidCoordinate(userPoint.lat, userPoint.lon)) {
+                resolvedUserLocation = userPoint
+                renderer.updateUserLocation(userPoint.lat, userPoint.lon, recenter = recenterOnFound)
+            } else if (recenterOnFound) {
+                renderer.recenterOnUserLocation()
             }
         }
     }

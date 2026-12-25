@@ -207,6 +207,9 @@ class CarNearbyTrailsScreen(
             recenterCamera = recenterCamera || selectionChanged
         )
         filtered.firstOrNull { it.osmKey == nextKey }?.let(mapHost::ensureTrailOutlineLoaded)
+        if (loaded.userLat == null || loaded.userLon == null) {
+            mapHost.prefetchUserLocationIfMissing()
+        }
     }
 
     private fun syncMapRenderer(recenterCamera: Boolean) {

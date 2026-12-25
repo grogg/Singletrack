@@ -19,6 +19,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableDoubleStateOf
 import androidx.compose.runtime.mutableFloatStateOf
@@ -90,11 +91,19 @@ fun TrailRadarMap(
     val startLon = initialSelectedTrail?.centerLon ?: origin.lon
     val startZoom = if (initialSelectedTrail != null) 13.4f else 10.8f
 
-    var centerLat by remember(origin, initialSelectedTrail?.osmKey) { mutableDoubleStateOf(startLat) }
-    var centerLon by remember(origin, initialSelectedTrail?.osmKey) { mutableDoubleStateOf(startLon) }
-    var zoom by remember(origin, initialSelectedTrail?.osmKey) { mutableFloatStateOf(startZoom) }
-    var rotationDegrees by remember(origin, initialSelectedTrail?.osmKey) { mutableFloatStateOf(0f) }
-    var selectedPinOsmKey by remember(origin, initialSelectedTrail?.osmKey) {
+    var centerLat by remember(origin.lat, origin.lon, origin.isCurrentGps, initialSelectedTrail?.osmKey) {
+        mutableDoubleStateOf(startLat)
+    }
+    var centerLon by remember(origin.lat, origin.lon, origin.isCurrentGps, initialSelectedTrail?.osmKey) {
+        mutableDoubleStateOf(startLon)
+    }
+    var zoom by remember(origin.lat, origin.lon, origin.isCurrentGps, initialSelectedTrail?.osmKey) {
+        mutableFloatStateOf(startZoom)
+    }
+    var rotationDegrees by remember(origin.lat, origin.lon, origin.isCurrentGps, initialSelectedTrail?.osmKey) {
+        mutableFloatStateOf(0f)
+    }
+    var selectedPinOsmKey by remember(origin.lat, origin.lon, origin.isCurrentGps, initialSelectedTrail?.osmKey) {
         mutableStateOf(initialSelectedTrail?.osmKey ?: trails.firstOrNull()?.osmKey)
     }
     val selectedPin = remember(trails, initialSelectedTrail, selectedPinOsmKey) {
@@ -106,25 +115,29 @@ fun TrailRadarMap(
     var canvasSize by remember { mutableStateOf(IntSize.Zero) }
     var resolvedUserLocation by remember { mutableStateOf<GeoPoint?>(null) }
     var resolveLocationJob by remember { mutableStateOf<Job?>(null) }
-    val effectiveUserLocation = when {
-        origin.isCurrentGps -> GeoPoint(origin.lat, origin.lon)
-        userLocation != null -> userLocation
-        else -> resolvedUserLocation
-    }
+    val effectiveUserLocation = resolvedUserLocation
+        ?: userLocation
+        ?: GeoPoint(origin.lat, origin.lon).takeIf { origin.isCurrentGps }
     val latestTrails by rememberUpdatedState(trails)
     val latestOrigin by rememberUpdatedState(origin)
     val latestUserLocation by rememberUpdatedState(userLocation)
     val latestOnResolveUserLocation by rememberUpdatedState(onResolveUserLocation)
+
+    LaunchedEffect(origin.isCurrentGps, userLocation, onResolveUserLocation) {
+        if (!origin.isCurrentGps && userLocation == null && resolvedUserLocation == null && onResolveUserLocation != null) {
+            onResolveUserLocation()?.let { resolvedUserLocation = it }
+        }
+    }
     val baseTilePx = with(density) { 200.dp.toPx() }
     val isDark = isSystemInDarkTheme()
     val fallbackBg = if (isDark) TopoMapFallbackDark else TopoMapFallbackLight
     val contourColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.28f)
     val routeLabelStyle = MaterialTheme.typography.labelSmall
 
-    val outerRing20Mi = remember(origin) {
+    val outerRing20Mi = remember(origin.lat, origin.lon) {
         GeoUtils.buildGeodesicCircle(origin.lat, origin.lon, GeoUtils.RADIUS_TWENTY_MILES)
     }
-    val innerRing10Mi = remember(origin) {
+    val innerRing10Mi = remember(origin.lat, origin.lon) {
         GeoUtils.buildGeodesicCircle(origin.lat, origin.lon, 10.0)
     }
 
@@ -280,37 +293,17 @@ fun TrailRadarMap(
                     )
                 }
 
-                if (origin.isCurrentGps) {
-                    val userOffset = projector.toUnrotatedOffset(GeoPoint(origin.lat, origin.lon))
-                    drawPinMarker(
-                        center = userOffset,
-                        fillColor = RiderBeaconBlue,
-                        outerRadius = 12f,
-                        innerRadius = 8f,
-                        haloColor = RiderBeaconBlue.copy(alpha = 0.24f),
-                        haloRadius = 26f
-                    )
-                } else {
+                if (!origin.isCurrentGps) {
                     val originOffset = projector.toUnrotatedOffset(GeoPoint(origin.lat, origin.lon))
                     drawPinMarker(
                         center = originOffset,
-                        fillColor = Terracotta,
-                        outerRadius = 12f,
-                        innerRadius = 8f,
-                        haloColor = Terracotta.copy(alpha = 0.24f),
-                        haloRadius = 24f
+                        fillColor = PineDeep,
+                        outerRadius = 6.dp.toPx(),
+                        innerRadius = 4.dp.toPx()
                     )
-                    effectiveUserLocation?.let { loc ->
-                        val userOffset = projector.toUnrotatedOffset(loc)
-                        drawPinMarker(
-                            center = userOffset,
-                            fillColor = RiderBeaconBlue,
-                            outerRadius = 11f,
-                            innerRadius = 7.5f,
-                            haloColor = RiderBeaconBlue.copy(alpha = 0.24f),
-                            haloRadius = 24f
-                        )
-                    }
+                }
+                effectiveUserLocation?.let { loc ->
+                    drawUserLocationDot(center = projector.toUnrotatedOffset(loc))
                 }
             }
 
@@ -406,11 +399,9 @@ fun TrailRadarMap(
                     zoomOutContentDescription = "Zoom out map",
                     onRecenter = {
                         rotationDegrees = 0f
-                        val currentLoc = when {
-                            latestOrigin.isCurrentGps -> GeoPoint(latestOrigin.lat, latestOrigin.lon)
-                            latestUserLocation != null -> latestUserLocation
-                            else -> resolvedUserLocation
-                        }
+                        val currentLoc = resolvedUserLocation
+                            ?: latestUserLocation
+                            ?: GeoPoint(latestOrigin.lat, latestOrigin.lon).takeIf { latestOrigin.isCurrentGps }
                         if (currentLoc != null) {
                             centerLat = currentLoc.lat
                             centerLon = currentLoc.lon

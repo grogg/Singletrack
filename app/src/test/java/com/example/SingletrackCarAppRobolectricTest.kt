@@ -1225,6 +1225,177 @@ class SingletrackCarAppRobolectricTest {
         renderer.release()
     }
 
+    @Test
+    fun `updateMapState preserves explicit user location until clearUserLocation is true`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val renderer = CarTrailMapSurfaceRenderer(context = context, isDarkMode = false)
+        val trail = sampleTrailWithGeometry(
+            key = "way/p1",
+            name = "Whole Enchilada",
+            difficulty = TrailDifficulty.ADVANCED,
+            points = listOf(GeoPoint(38.6000, -109.5000), GeoPoint(38.6200, -109.4800))
+        )
+
+        renderer.updateMapState(
+            trails = listOf(trail),
+            selectedTrailKey = trail.osmKey,
+            originLat = 38.5733,
+            originLon = -109.5498,
+            hasLiveLocation = true,
+            recenterCamera = false,
+            userLat = null,
+            userLon = null
+        )
+        assertFalse(renderer.hasExplicitUserLocation())
+
+        renderer.updateMapState(
+            trails = listOf(trail),
+            selectedTrailKey = trail.osmKey,
+            originLat = 38.5733,
+            originLon = -109.5498,
+            hasLiveLocation = true,
+            recenterCamera = false,
+            userLat = 38.5200,
+            userLon = -109.5800
+        )
+        assertTrue(renderer.hasExplicitUserLocation())
+
+        // Subsequent update with null user coords (e.g. geometry hydration) must preserve resolved dot.
+        renderer.updateMapState(
+            trails = listOf(trail),
+            selectedTrailKey = trail.osmKey,
+            originLat = 38.5733,
+            originLon = -109.5498,
+            hasLiveLocation = false,
+            recenterCamera = false,
+            userLat = null,
+            userLon = null
+        )
+        assertTrue(renderer.hasExplicitUserLocation())
+        renderer.recenterOnUserLocation()
+        assertEquals(38.5200, renderer.currentCameraState().centerLat, 0.001)
+        assertEquals(-109.5800, renderer.currentCameraState().centerLon, 0.001)
+
+        renderer.updateMapState(
+            trails = listOf(trail),
+            selectedTrailKey = trail.osmKey,
+            originLat = 38.5733,
+            originLon = -109.5498,
+            hasLiveLocation = false,
+            recenterCamera = false,
+            userLat = null,
+            userLon = null,
+            clearUserLocation = true
+        )
+        assertFalse(renderer.hasExplicitUserLocation())
+        renderer.release()
+    }
+
+    @Test
+    fun `nearby offline fallback with hasLiveLocation true resolves real user location on recenter`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val testCarContext = createTestCarContext(context, apiLevel = 7)
+        val regionCenter = GeoPoint(38.5733, -109.5498)
+        val freshUserPoint = GeoPoint(38.4900, -109.4200)
+        val trail = sampleTrailWithGeometry(
+            key = "way/n1",
+            name = "Slickrock",
+            difficulty = TrailDifficulty.INTERMEDIATE,
+            points = listOf(GeoPoint(38.6500, -109.6000), GeoPoint(38.6600, -109.5900))
+        )
+        val fakeDataSource = FakeCarTrailDataSource(
+            nearbyFeed = CarTrailFeed.Loaded(
+                originLabel = "Moab Offline",
+                originLat = regionCenter.lat,
+                originLon = regionCenter.lon,
+                trails = listOf(trail),
+                isFromOfflineCache = true,
+                hasLiveLocation = true,
+                userLat = null,
+                userLon = null
+            ),
+            locationPermissionGranted = true,
+            lastKnownUserLocationOverride = null,
+            resolveUserLocationOverride = freshUserPoint
+        )
+        val renderer = CarTrailMapSurfaceRenderer(context = context, isDarkMode = false)
+        renderer.onSurfaceAvailable(SurfaceContainer(null, 1280, 720, 160))
+        renderer.onVisibleAreaChanged(Rect(520, 72, 1256, 688))
+
+        val screen = CarNearbyTrailsScreen(testCarContext, fakeDataSource, renderer)
+        ScreenController(screen).moveToState(Lifecycle.State.RESUMED)
+        Thread.sleep(50L)
+        Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+
+        assertTrue(renderer.hasExplicitUserLocation())
+        val mapTemplate = screen.onGetTemplate() as MapWithContentTemplate
+        val recenterAction = mapTemplate.mapController?.mapActionStrip?.actions?.get(1)
+        assertNotNull(recenterAction)
+        recenterAction!!.onClickDelegate?.sendClick(
+            object : OnDoneCallback {
+                override fun onSuccess(response: Bundleable?) = Unit
+                override fun onFailure(response: Bundleable) = Unit
+            }
+        )
+        Thread.sleep(50L)
+        Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+
+        assertEquals(freshUserPoint.lat, renderer.currentCameraState().centerLat, 0.001)
+        assertEquals(freshUserPoint.lon, renderer.currentCameraState().centerLon, 0.001)
+        renderer.release()
+    }
+
+    @Test
+    fun `offline region prefetches user location and draws user dot above trail outlines`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val testCarContext = createTestCarContext(context, apiLevel = 7)
+        val region = OfflineRegion(
+            id = "region_prefetch",
+            name = "Moab Offline",
+            centerLat = 38.5733,
+            centerLon = -109.5498,
+            radiusMiles = 15.0,
+            trailCount = 1,
+            downloadedAtMillis = 1700000000000L,
+            approxSizeBytes = 16_000L,
+            hasFullGeometry = true
+        )
+        val liveUserPoint = GeoPoint(38.5111, -109.4888)
+        val trail = sampleTrailWithGeometry(
+            key = "way/d1",
+            name = "Porcupine Rim",
+            difficulty = TrailDifficulty.ADVANCED,
+            points = listOf(GeoPoint(38.5000, -109.5000), GeoPoint(38.5222, -109.4776))
+        )
+        val fakeDataSource = FakeCarTrailDataSource(
+            nearbyFeed = CarTrailFeed.PermissionMissing,
+            offlineRegionFeed = CarTrailFeed.Loaded(
+                originLabel = region.name,
+                originLat = region.centerLat,
+                originLon = region.centerLon,
+                trails = listOf(trail),
+                isFromOfflineCache = true,
+                hasLiveLocation = false
+            ),
+            locationPermissionGranted = true,
+            lastKnownUserLocationOverride = null,
+            resolveUserLocationOverride = liveUserPoint
+        )
+        val renderer = CarTrailMapSurfaceRenderer(context = context, isDarkMode = false)
+        renderer.onSurfaceAvailable(SurfaceContainer(null, 1280, 720, 160))
+        renderer.onVisibleAreaChanged(Rect(520, 72, 1256, 688))
+
+        val screen = CarOfflineRegionTrailsScreen(testCarContext, region, fakeDataSource, renderer)
+        ScreenController(screen).moveToState(Lifecycle.State.RESUMED)
+        Thread.sleep(60L)
+        Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+
+        assertTrue(renderer.hasExplicitUserLocation())
+        val bitmap = Bitmap.createBitmap(1280, 720, Bitmap.Config.ARGB_8888)
+        renderer.drawFrame(Canvas(bitmap), 1280, 720, 160)
+        renderer.release()
+    }
+
     private fun waitForLoadedMapTemplate(screen: CarOfflineRegionTrailsScreen): MapWithContentTemplate {
         val deadline = System.currentTimeMillis() + 5_000L
         while (System.currentTimeMillis() < deadline) {
@@ -1318,7 +1489,8 @@ class SingletrackCarAppRobolectricTest {
         private val activeSnapshot: RideNotificationSnapshot? = null,
         private val locationPermissionGranted: Boolean = true,
         private val trailGeometryOverride: Map<String, List<GeoPoint>> = emptyMap(),
-        private val lastKnownUserLocationOverride: GeoPoint? = null
+        private val lastKnownUserLocationOverride: GeoPoint? = null,
+        private val resolveUserLocationOverride: GeoPoint? = lastKnownUserLocationOverride
     ) : CarTrailDataSource {
         override suspend fun loadNearbyTrails(forceRefresh: Boolean): CarTrailFeed = nearbyFeed
         override suspend fun loadOfflineRegions(): List<OfflineRegion> = regions
@@ -1326,6 +1498,7 @@ class SingletrackCarAppRobolectricTest {
         override suspend fun loadTrailGeometry(trail: Trail): List<GeoPoint> =
             trailGeometryOverride[trail.osmKey].orEmpty()
         override suspend fun getLastKnownUserLocation(): GeoPoint? = lastKnownUserLocationOverride
+        override suspend fun resolveUserLocation(): GeoPoint? = resolveUserLocationOverride
         override suspend fun loadRecentRides(): List<RecordedRide> = rides
         override fun currentMeasurementUnit(): MeasurementUnit = MeasurementUnit.IMPERIAL
         override fun activeRideSnapshot(): RideNotificationSnapshot? = activeSnapshot

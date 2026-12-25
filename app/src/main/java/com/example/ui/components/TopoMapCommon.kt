@@ -35,6 +35,7 @@ import com.example.data.repository.MapCameraState
 import com.example.data.repository.MapTileSpec
 import com.example.data.repository.WebMercatorUtils
 import com.example.domain.model.GeoPoint
+import com.example.ui.theme.RiderBeaconBlue
 import com.example.ui.theme.Terracotta
 import com.example.ui.theme.TerracottaBright
 import com.example.ui.theme.TopoMapBadgeScrim
@@ -131,6 +132,24 @@ internal fun DrawScope.drawPinMarker(
     }
     drawCircle(color = Color.White, radius = outerRadius, center = center)
     drawCircle(color = fillColor, radius = innerRadius, center = center)
+}
+
+internal fun DrawScope.drawUserLocationDot(center: Offset) {
+    drawCircle(
+        color = RiderBeaconBlue.copy(alpha = 0.22f),
+        radius = 18.dp.toPx(),
+        center = center
+    )
+    drawCircle(
+        color = Color.White,
+        radius = 9.5.dp.toPx(),
+        center = center
+    )
+    drawCircle(
+        color = RiderBeaconBlue,
+        radius = 6.5.dp.toPx(),
+        center = center
+    )
 }
 
 class TopoTileOverlayState(

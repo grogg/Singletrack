@@ -56,6 +56,7 @@ interface CarTrailDataSource {
     suspend fun loadRecentRides(): List<RecordedRide>
     suspend fun loadTrailGeometry(trail: Trail): List<GeoPoint> = trail.geometry
     suspend fun getLastKnownUserLocation(): GeoPoint? = null
+    suspend fun resolveUserLocation(): GeoPoint? = getLastKnownUserLocation()
     fun currentMeasurementUnit(): MeasurementUnit
     fun activeRideSnapshot(): RideNotificationSnapshot?
     fun hasLocationPermission(): Boolean
@@ -220,6 +221,13 @@ class DefaultCarTrailDataSource(
         if (!locationProvider.hasLocationPermission()) return null
         val result = locationProvider.getBestLastKnownLocation(resolveLabel = false, fusedTimeoutMs = 300L)
         return (result as? DeviceLocationResult.Success)?.let { GeoPoint(it.lat, it.lon) }
+    }
+
+    override suspend fun resolveUserLocation(): GeoPoint? {
+        if (!locationProvider.hasLocationPermission()) return null
+        getLastKnownUserLocation()?.let { return it }
+        val fresh = resolveCarLocation(resolveLabel = false, forceFreshFix = true)
+        return (fresh as? DeviceLocationResult.Success)?.let { GeoPoint(it.lat, it.lon) }
     }
 
     override fun currentMeasurementUnit(): MeasurementUnit = preferences.measurementUnit

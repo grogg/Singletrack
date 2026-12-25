@@ -169,7 +169,8 @@ class CarTrailMapSurfaceRenderer(
         hasLiveLocation: Boolean,
         recenterCamera: Boolean,
         userLat: Double? = null,
-        userLon: Double? = null
+        userLon: Double? = null,
+        clearUserLocation: Boolean = false
     ) {
         val selectionChanged = this.selectedTrailKey != selectedTrailKey
         this.trails = trails
@@ -177,8 +178,13 @@ class CarTrailMapSurfaceRenderer(
         this.selectedTrailKey = selectedTrailKey
         this.originLat = originLat
         this.originLon = originLon
-        this.userLat = userLat ?: Double.NaN
-        this.userLon = userLon ?: Double.NaN
+        if (clearUserLocation) {
+            this.userLat = Double.NaN
+            this.userLon = Double.NaN
+        } else if (userLat != null && userLon != null && CarTemplateHelpers.isValidCoordinate(userLat, userLon)) {
+            this.userLat = userLat
+            this.userLon = userLon
+        }
         this.hasLiveLocation = hasLiveLocation
 
         if (recenterCamera || selectionChanged || !userAdjustedCamera) {
@@ -201,8 +207,7 @@ class CarTrailMapSurfaceRenderer(
     }
 
     fun hasExplicitUserLocation(): Boolean =
-        CarTemplateHelpers.isValidCoordinate(userLat, userLon) ||
-            (hasLiveLocation && CarTemplateHelpers.isValidCoordinate(originLat, originLon))
+        CarTemplateHelpers.isValidCoordinate(userLat, userLon)
 
     fun zoomBy(deltaZoom: Float) {
         val nextZoom = (cameraState.zoom + deltaZoom).coerceIn(CarMapMath.MIN_CAR_ZOOM, CarMapMath.MAX_CAR_ZOOM)
@@ -379,16 +384,6 @@ class CarTrailMapSurfaceRenderer(
 
         if (CarTemplateHelpers.isValidCoordinate(originLat, originLon)) {
             painter.drawRangeCircle(canvas, originLat, originLon, 10.0, z, cTileX, cTileY, pivotX, pivotY, baseTilePx, scale, isDarkMode)
-            if (hasLiveLocation && !CarTemplateHelpers.isValidCoordinate(userLat, userLon)) {
-                val ox = CarMapMath.projectLon(originLon, z, cTileX, pivotX, baseTilePx)
-                val oy = CarMapMath.projectLat(originLat, z, cTileY, pivotY, baseTilePx)
-                painter.drawUserLocationDot(canvas, ox, oy, scale)
-            }
-        }
-        if (CarTemplateHelpers.isValidCoordinate(userLat, userLon)) {
-            val ux = CarMapMath.projectLon(userLon, z, cTileX, pivotX, baseTilePx)
-            val uy = CarMapMath.projectLat(userLat, z, cTileY, pivotY, baseTilePx)
-            painter.drawUserLocationDot(canvas, ux, uy, scale)
         }
 
         val selected = selectedTrail()
@@ -403,10 +398,20 @@ class CarTrailMapSurfaceRenderer(
             }
         }
 
-        if (selected != null) {
-            val segs = cachedPolylines[selected.osmKey] ?: CarMapMath.trailPolylines(selected)
-            painter.drawTrailOutline(canvas, selected, segs, selectedIdx, true, z, cTileX, cTileY, pivotX, pivotY, baseTilePx, scale, isDarkMode)
-            painter.drawSelectedTrailBadge(canvas, selected, segs, viewport, z, cTileX, cTileY, pivotX, pivotY, baseTilePx, scale, isDarkMode)
+        val selectedSegs = selected?.let { cachedPolylines[it.osmKey] ?: CarMapMath.trailPolylines(it) }
+        if (selected != null && selectedSegs != null) {
+            painter.drawTrailOutline(canvas, selected, selectedSegs, selectedIdx, true, z, cTileX, cTileY, pivotX, pivotY, baseTilePx, scale, isDarkMode)
+        }
+        if (hasExplicitUserLocation()) {
+            painter.drawUserLocationDot(
+                canvas,
+                CarMapMath.projectLon(userLon, z, cTileX, pivotX, baseTilePx),
+                CarMapMath.projectLat(userLat, z, cTileY, pivotY, baseTilePx),
+                scale
+            )
+        }
+        if (selected != null && selectedSegs != null) {
+            painter.drawSelectedTrailBadge(canvas, selected, selectedSegs, viewport, z, cTileX, cTileY, pivotX, pivotY, baseTilePx, scale, isDarkMode)
         }
     }
 
@@ -472,26 +477,15 @@ class CarTrailMapSurfaceRenderer(
         private const val MAX_TILES_PER_BATCH = 8
 
         internal fun computeRightSideViewport(
-            surfaceWidth: Int,
-            surfaceHeight: Int,
-            visibleArea: Rect?,
-            stableArea: Rect?
+            surfaceWidth: Int, surfaceHeight: Int, visibleArea: Rect?, stableArea: Rect?
         ): Rect = CarMapMath.computeRightSideViewport(surfaceWidth, surfaceHeight, visibleArea, stableArea)
 
         internal fun projectLon(
-            lon: Double,
-            zoom: Double,
-            centerTileX: Double,
-            pivotX: Float,
-            baseTilePx: Float
+            lon: Double, zoom: Double, centerTileX: Double, pivotX: Float, baseTilePx: Float
         ): Float = CarMapMath.projectLon(lon, zoom, centerTileX, pivotX, baseTilePx)
 
         internal fun projectLat(
-            lat: Double,
-            zoom: Double,
-            centerTileY: Double,
-            pivotY: Float,
-            baseTilePx: Float
+            lat: Double, zoom: Double, centerTileY: Double, pivotY: Float, baseTilePx: Float
         ): Float = CarMapMath.projectLat(lat, zoom, centerTileY, pivotY, baseTilePx)
     }
 }

@@ -51,9 +51,7 @@ internal class TrailDiscoveryController(
                     return@launch
                 }
             }
-            if (locationProvider.hasLocationPermission()) {
-                locateAndScanCurrentPosition()
-            }
+            if (locationProvider.hasLocationPermission()) locateAndScanCurrentPosition()
         }
     }
 
@@ -428,8 +426,9 @@ internal class TrailDiscoveryController(
     fun openOfflineRegion(region: OfflineRegion) {
         trailScanJob?.cancel()
         detailLoadJob?.cancel()
-        trailScanJob = scope.launch {
-            offlineAndPlace.loadOfflineRegionIntoState(region)
+        trailScanJob = scope.launch { offlineAndPlace.loadOfflineRegionIntoState(region) }
+        if (locationProvider.hasLocationPermission() && uiState.value.lastKnownUserLocation == null) {
+            scope.launch { resolveCurrentUserLocation() }
         }
     }
 

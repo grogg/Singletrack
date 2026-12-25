@@ -306,14 +306,7 @@ fun GpxNavigatorTopoMap(
                                 path = reusableHeadingConePath
                             )
                         }
-                        drawPinMarker(
-                            center = userPt,
-                            fillColor = RiderBeaconBlue,
-                            outerRadius = 13f,
-                            innerRadius = 9f,
-                            haloColor = RiderBeaconBlue.copy(alpha = 0.24f),
-                            haloRadius = 26f
-                        )
+                        drawUserLocationDot(center = userPt)
                     }
                 }
             }
