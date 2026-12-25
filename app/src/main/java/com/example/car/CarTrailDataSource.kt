@@ -39,7 +39,9 @@ sealed interface CarTrailFeed {
         val originLon: Double,
         val trails: List<Trail>,
         val isFromOfflineCache: Boolean,
-        val hasLiveLocation: Boolean
+        val hasLiveLocation: Boolean,
+        val userLat: Double? = null,
+        val userLon: Double? = null
     ) : CarTrailFeed
 
     data object PermissionMissing : CarTrailFeed
@@ -53,6 +55,7 @@ interface CarTrailDataSource {
     suspend fun loadOfflineRegionTrails(region: OfflineRegion): CarTrailFeed
     suspend fun loadRecentRides(): List<RecordedRide>
     suspend fun loadTrailGeometry(trail: Trail): List<GeoPoint> = trail.geometry
+    suspend fun getLastKnownUserLocation(): GeoPoint? = null
     fun currentMeasurementUnit(): MeasurementUnit
     fun activeRideSnapshot(): RideNotificationSnapshot?
     fun hasLocationPermission(): Boolean
@@ -145,7 +148,9 @@ class DefaultCarTrailDataSource(
                             originLon = locationResult.lon,
                             trails = scan.trails,
                             isFromOfflineCache = scan.isFromOfflineCache,
-                            hasLiveLocation = true
+                            hasLiveLocation = true,
+                            userLat = locationResult.lat,
+                            userLon = locationResult.lon
                         )
                     },
                     onFailure = { err ->
@@ -183,10 +188,11 @@ class DefaultCarTrailDataSource(
             referenceLat = refLat,
             referenceLon = refLon
         )
-        val userWithinRegion = cachedLocation is DeviceLocationResult.Success &&
+        val liveLocation = cachedLocation as? DeviceLocationResult.Success
+        val userWithinRegion = liveLocation != null &&
             GeoUtils.haversineMiles(
-                cachedLocation.lat,
-                cachedLocation.lon,
+                liveLocation.lat,
+                liveLocation.lon,
                 region.centerLat,
                 region.centerLon
             ) <= region.radiusMiles.coerceAtLeast(1.0)
@@ -196,7 +202,9 @@ class DefaultCarTrailDataSource(
             originLon = region.centerLon,
             trails = trails,
             isFromOfflineCache = true,
-            hasLiveLocation = userWithinRegion
+            hasLiveLocation = userWithinRegion,
+            userLat = liveLocation?.lat,
+            userLon = liveLocation?.lon
         )
     }
 
@@ -206,6 +214,12 @@ class DefaultCarTrailDataSource(
 
     override suspend fun loadTrailGeometry(trail: Trail): List<GeoPoint> {
         return trailRepository.fetchTrailGeometry(trail)
+    }
+
+    override suspend fun getLastKnownUserLocation(): GeoPoint? {
+        if (!locationProvider.hasLocationPermission()) return null
+        val result = locationProvider.getBestLastKnownLocation(resolveLabel = false, fusedTimeoutMs = 300L)
+        return (result as? DeviceLocationResult.Success)?.let { GeoPoint(it.lat, it.lon) }
     }
 
     override fun currentMeasurementUnit(): MeasurementUnit = preferences.measurementUnit
@@ -346,7 +360,9 @@ class DefaultCarTrailDataSource(
             originLon = selected.centerLon,
             trails = trails,
             isFromOfflineCache = true,
-            hasLiveLocation = hasLiveLocation
+            hasLiveLocation = hasLiveLocation,
+            userLat = referenceLat.takeIf { hasLiveLocation },
+            userLon = referenceLon.takeIf { hasLiveLocation }
         )
     }
 

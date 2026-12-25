@@ -57,6 +57,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.remote.SingletrackImageLoader
+import com.example.domain.model.GeoPoint
 import com.example.domain.model.Trail
 import com.example.domain.model.TrailDifficulty
 import com.example.domain.model.TrailSortOrder
@@ -82,7 +83,8 @@ fun ExploreScreen(
     onExpandFullScreenMap: () -> Unit,
     modifier: Modifier = Modifier,
     topInset: Dp = 0.dp,
-    bottomInset: Dp = 0.dp
+    bottomInset: Dp = 0.dp,
+    onResolveUserLocation: (suspend () -> GeoPoint?)? = null
 ) {
     val unit = state.measurementUnit
     var sortMenuExpanded by remember { mutableStateOf(false) }
@@ -360,6 +362,8 @@ fun ExploreScreen(
                     onToggleFullScreen = onExpandFullScreenMap,
                     initialSelectedTrail = state.selectedTrail,
                     measurementUnit = unit,
+                    userLocation = state.lastKnownUserLocation,
+                    onResolveUserLocation = onResolveUserLocation,
                     modifier = Modifier
                         .fillMaxSize()
                         .padding(horizontal = 16.dp)

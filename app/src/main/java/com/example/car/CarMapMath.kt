@@ -7,6 +7,7 @@ import com.example.domain.model.GeoPoint
 import com.example.domain.model.Trail
 import com.example.domain.model.TrailDifficulty
 import kotlin.math.abs
+import kotlin.math.hypot
 import kotlin.math.ln
 import kotlin.math.roundToInt
 
@@ -22,6 +23,7 @@ internal object CarMapMath {
     const val DEFAULT_CENTER_LAT = 38.5733
     const val DEFAULT_CENTER_LON = -109.5498
     const val DEFAULT_SINGLE_POINT_ZOOM = 14.2f
+    const val DEFAULT_USER_LOCATION_ZOOM = 13.0f
     const val DEFAULT_AREA_ZOOM = 11.8f
     const val MIN_CAR_ZOOM = 9.0f
     const val MAX_CAR_ZOOM = 17.5f
@@ -197,6 +199,88 @@ internal object CarMapMath {
         TrailDifficulty.ADVANCED -> if (darkMode) 0xFFCFD8DC.toInt() else 0xFF263238.toInt()
         TrailDifficulty.EXPERT -> if (darkMode) 0xFFEF5350.toInt() else 0xFFC62828.toInt()
         TrailDifficulty.UNRATED -> if (darkMode) 0xFF90A4AE.toInt() else 0xFF546E7A.toInt()
+    }
+
+    fun computeScaledCamera(
+        current: MapCameraState,
+        viewport: Rect,
+        baseTilePx: Float,
+        focusX: Float,
+        focusY: Float,
+        scaleFactor: Float
+    ): MapCameraState? {
+        if (!focusX.isFinite() || !focusY.isFinite() || !scaleFactor.isFinite() || scaleFactor <= 0f) return null
+        val pivotX = viewport.exactCenterX()
+        val pivotY = viewport.exactCenterY()
+
+        val oldZoom = current.zoom.toDouble()
+        val zoomDelta = (ln(scaleFactor.toDouble().coerceAtLeast(0.1)) / ln(2.0)).toFloat()
+        val newZoom = (current.zoom + zoomDelta).coerceIn(MIN_CAR_ZOOM, MAX_CAR_ZOOM)
+
+        val focalTileX = WebMercatorUtils.lonToTileX(current.centerLon, oldZoom) + ((focusX - pivotX) / baseTilePx)
+        val focalTileY = WebMercatorUtils.latToTileY(current.centerLat, oldZoom) + ((focusY - pivotY) / baseTilePx)
+        val focalLon = WebMercatorUtils.tileXToLon(focalTileX, oldZoom)
+        val focalLat = WebMercatorUtils.tileYToLat(focalTileY, oldZoom)
+
+        val nextZoomD = newZoom.toDouble()
+        val nextCenterX = WebMercatorUtils.lonToTileX(focalLon, nextZoomD) - ((focusX - pivotX) / baseTilePx)
+        val nextCenterY = WebMercatorUtils.latToTileY(focalLat, nextZoomD) - ((focusY - pivotY) / baseTilePx)
+        val nextLat = WebMercatorUtils.tileYToLat(nextCenterY, nextZoomD)
+        val nextLon = WebMercatorUtils.tileXToLon(nextCenterX, nextZoomD)
+        if (!CarTemplateHelpers.isValidCoordinate(nextLat, nextLon)) return null
+
+        return MapCameraState(centerLat = nextLat, centerLon = nextLon, zoom = newZoom)
+    }
+
+    fun findHitTrail(
+        trails: List<Trail>,
+        cachedPolylines: Map<String, List<List<GeoPoint>>>,
+        cameraState: MapCameraState,
+        x: Float,
+        y: Float,
+        viewport: Rect,
+        baseTilePx: Float,
+        hitThresholdPx: Float
+    ): Trail? {
+        val z = cameraState.zoom.toDouble()
+        val cTileX = WebMercatorUtils.lonToTileX(cameraState.centerLon, z)
+        val cTileY = WebMercatorUtils.latToTileY(cameraState.centerLat, z)
+        val pivotX = viewport.exactCenterX()
+        val pivotY = viewport.exactCenterY()
+
+        var bestTrail: Trail? = null
+        var bestDist = hitThresholdPx
+        for (trail in trails) {
+            val segments = cachedPolylines[trail.osmKey] ?: trailPolylines(trail)
+            if (segments.isNotEmpty()) {
+                for (segment in segments) {
+                    var prevX = 0f
+                    var prevY = 0f
+                    segment.forEachIndexed { idx, pt ->
+                        val px = projectLon(pt.lon, z, cTileX, pivotX, baseTilePx)
+                        val py = projectLat(pt.lat, z, cTileY, pivotY, baseTilePx)
+                        if (idx > 0) {
+                            val d = pointToSegmentDistance(x, y, prevX, prevY, px, py)
+                            if (d < bestDist) {
+                                bestDist = d
+                                bestTrail = trail
+                            }
+                        }
+                        prevX = px
+                        prevY = py
+                    }
+                }
+            } else if (CarTemplateHelpers.isValidCoordinate(trail.centerLat, trail.centerLon)) {
+                val px = projectLon(trail.centerLon, z, cTileX, pivotX, baseTilePx)
+                val py = projectLat(trail.centerLat, z, cTileY, pivotY, baseTilePx)
+                val d = hypot((x - px).toDouble(), (y - py).toDouble()).toFloat()
+                if (d < bestDist) {
+                    bestDist = d
+                    bestTrail = trail
+                }
+            }
+        }
+        return bestTrail
     }
 
     fun pointToSegmentDistance(

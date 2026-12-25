@@ -36,7 +36,7 @@ class CarNearbyTrailsScreen(
         screenScope = screenScope,
         injectedRenderer = mapSurfaceRenderer,
         onTrailTapped = ::onTrailTappedOnMap,
-        onGeometryHydrated = { syncMapRenderer(recenterCamera = true) }
+        onGeometryHydrated = { syncMapRenderer(recenterCamera = false) }
     )
 
     init {
@@ -138,7 +138,8 @@ class CarNearbyTrailsScreen(
                 carContext = carContext,
                 renderer = mapHost.resolveRenderer(),
                 actionStrip = actionStrip,
-                canShowLocationDot = canShowLocationDot
+                canShowLocationDot = canShowLocationDot,
+                onRecenterUserLocation = mapHost::centerOnUserLocation
             )
         }
 
@@ -156,7 +157,8 @@ class CarNearbyTrailsScreen(
                 actionStrip = actionStrip,
                 canShowLocationDot = canShowLocationDot,
                 onRefresh = { loadTrails(forceRefresh = true) },
-                onSelectTrail = ::selectAndCenterTrail
+                onSelectTrail = ::selectAndCenterTrail,
+                onRecenterUserLocation = mapHost::centerOnUserLocation
             )
             CarTrailFeed.PermissionMissing -> CarNearbyMapTemplates.buildPermissionMessageTemplate(
                 carContext = carContext,
@@ -184,7 +186,8 @@ class CarNearbyTrailsScreen(
                 carContext = carContext,
                 renderer = mapHost.resolveRenderer(),
                 actionStrip = actionStrip,
-                canShowLocationDot = canShowLocationDot
+                canShowLocationDot = canShowLocationDot,
+                onRecenterUserLocation = mapHost::centerOnUserLocation
             )
         }
     }

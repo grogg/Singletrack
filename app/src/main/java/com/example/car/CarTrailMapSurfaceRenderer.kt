@@ -25,8 +25,6 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlin.math.ceil
 import kotlin.math.floor
-import kotlin.math.hypot
-import kotlin.math.ln
 import kotlin.math.pow
 import kotlin.math.roundToInt
 
@@ -58,6 +56,8 @@ class CarTrailMapSurfaceRenderer(
     private var selectedTrailKey: String? = null
     private var originLat: Double = Double.NaN
     private var originLon: Double = Double.NaN
+    private var userLat: Double = Double.NaN
+    private var userLon: Double = Double.NaN
     private var hasLiveLocation: Boolean = false
 
     private var cameraState: MapCameraState = MapCameraState(
@@ -121,33 +121,19 @@ class CarTrailMapSurfaceRenderer(
     }
 
     override fun onScale(focusX: Float, focusY: Float, scaleFactor: Float) {
-        if (!focusX.isFinite() || !focusY.isFinite() || !scaleFactor.isFinite() || scaleFactor <= 0f) return
         val container = surfaceContainer ?: return
         val w = container.width.takeIf { it > 0 } ?: CarMapMath.DEFAULT_SURFACE_WIDTH
         val h = container.height.takeIf { it > 0 } ?: CarMapMath.DEFAULT_SURFACE_HEIGHT
         val dpi = container.dpi.takeIf { it > 0 } ?: CarMapMath.DEFAULT_SURFACE_DPI
-        val baseTilePx = CarMapMath.computeBaseTilePx(dpi)
-        val viewport = currentRightViewport(w, h)
-        val pivotX = viewport.exactCenterX()
-        val pivotY = viewport.exactCenterY()
-
-        val oldZoom = cameraState.zoom.toDouble()
-        val zoomDelta = (ln(scaleFactor.toDouble().coerceAtLeast(0.1)) / ln(2.0)).toFloat()
-        val newZoom = (cameraState.zoom + zoomDelta).coerceIn(CarMapMath.MIN_CAR_ZOOM, CarMapMath.MAX_CAR_ZOOM)
-
-        val focalTileX = WebMercatorUtils.lonToTileX(cameraState.centerLon, oldZoom) + ((focusX - pivotX) / baseTilePx)
-        val focalTileY = WebMercatorUtils.latToTileY(cameraState.centerLat, oldZoom) + ((focusY - pivotY) / baseTilePx)
-        val focalLon = WebMercatorUtils.tileXToLon(focalTileX, oldZoom)
-        val focalLat = WebMercatorUtils.tileYToLat(focalTileY, oldZoom)
-
-        val nextZoomD = newZoom.toDouble()
-        val nextCenterX = WebMercatorUtils.lonToTileX(focalLon, nextZoomD) - ((focusX - pivotX) / baseTilePx)
-        val nextCenterY = WebMercatorUtils.latToTileY(focalLat, nextZoomD) - ((focusY - pivotY) / baseTilePx)
-        val nextLat = WebMercatorUtils.tileYToLat(nextCenterY, nextZoomD)
-        val nextLon = WebMercatorUtils.tileXToLon(nextCenterX, nextZoomD)
-        if (!CarTemplateHelpers.isValidCoordinate(nextLat, nextLon)) return
-
-        cameraState = MapCameraState(centerLat = nextLat, centerLon = nextLon, zoom = newZoom)
+        val next = CarMapMath.computeScaledCamera(
+            current = cameraState,
+            viewport = currentRightViewport(w, h),
+            baseTilePx = CarMapMath.computeBaseTilePx(dpi),
+            focusX = focusX,
+            focusY = focusY,
+            scaleFactor = scaleFactor
+        ) ?: return
+        cameraState = next
         userAdjustedCamera = true
         scheduleRedraw()
     }
@@ -181,7 +167,9 @@ class CarTrailMapSurfaceRenderer(
         originLat: Double,
         originLon: Double,
         hasLiveLocation: Boolean,
-        recenterCamera: Boolean
+        recenterCamera: Boolean,
+        userLat: Double? = null,
+        userLon: Double? = null
     ) {
         val selectionChanged = this.selectedTrailKey != selectedTrailKey
         this.trails = trails
@@ -189,6 +177,8 @@ class CarTrailMapSurfaceRenderer(
         this.selectedTrailKey = selectedTrailKey
         this.originLat = originLat
         this.originLon = originLon
+        this.userLat = userLat ?: Double.NaN
+        this.userLon = userLon ?: Double.NaN
         this.hasLiveLocation = hasLiveLocation
 
         if (recenterCamera || selectionChanged || !userAdjustedCamera) {
@@ -197,6 +187,22 @@ class CarTrailMapSurfaceRenderer(
         }
         scheduleRedraw()
     }
+
+    fun updateUserLocation(lat: Double, lon: Double, recenter: Boolean) {
+        if (!CarTemplateHelpers.isValidCoordinate(lat, lon)) return
+        userLat = lat
+        userLon = lon
+        hasLiveLocation = true
+        if (recenter) {
+            recenterOnUserLocation()
+        } else {
+            scheduleRedraw()
+        }
+    }
+
+    fun hasExplicitUserLocation(): Boolean =
+        CarTemplateHelpers.isValidCoordinate(userLat, userLon) ||
+            (hasLiveLocation && CarTemplateHelpers.isValidCoordinate(originLat, originLon))
 
     fun zoomBy(deltaZoom: Float) {
         val nextZoom = (cameraState.zoom + deltaZoom).coerceIn(CarMapMath.MIN_CAR_ZOOM, CarMapMath.MAX_CAR_ZOOM)
@@ -209,6 +215,40 @@ class CarTrailMapSurfaceRenderer(
     fun recenterOnSelectedTrail() {
         userAdjustedCamera = false
         recomputeCenteredCamera()
+        scheduleRedraw()
+    }
+
+    fun recenterOnUserLocation() {
+        val targetLat: Double
+        val targetLon: Double
+        val targetZoom: Float
+        when {
+            CarTemplateHelpers.isValidCoordinate(userLat, userLon) -> {
+                targetLat = userLat
+                targetLon = userLon
+                targetZoom = maxOf(cameraState.zoom, CarMapMath.DEFAULT_USER_LOCATION_ZOOM)
+            }
+            hasLiveLocation && CarTemplateHelpers.isValidCoordinate(originLat, originLon) -> {
+                targetLat = originLat
+                targetLon = originLon
+                targetZoom = maxOf(cameraState.zoom, CarMapMath.DEFAULT_USER_LOCATION_ZOOM)
+            }
+            CarTemplateHelpers.isValidCoordinate(originLat, originLon) -> {
+                targetLat = originLat
+                targetLon = originLon
+                targetZoom = CarMapMath.DEFAULT_AREA_ZOOM
+            }
+            else -> {
+                recenterOnSelectedTrail()
+                return
+            }
+        }
+        cameraState = MapCameraState(
+            centerLat = targetLat,
+            centerLon = targetLon,
+            zoom = targetZoom.coerceIn(CarMapMath.MIN_CAR_ZOOM, CarMapMath.MAX_CAR_ZOOM)
+        )
+        userAdjustedCamera = true
         scheduleRedraw()
     }
 
@@ -225,47 +265,16 @@ class CarTrailMapSurfaceRenderer(
         viewport: Rect,
         baseTilePx: Float,
         hitThresholdPx: Float
-    ): Trail? {
-        val z = cameraState.zoom.toDouble()
-        val cTileX = WebMercatorUtils.lonToTileX(cameraState.centerLon, z)
-        val cTileY = WebMercatorUtils.latToTileY(cameraState.centerLat, z)
-        val pivotX = viewport.exactCenterX()
-        val pivotY = viewport.exactCenterY()
-
-        var bestTrail: Trail? = null
-        var bestDist = hitThresholdPx
-        for (trail in trails) {
-            val segments = cachedPolylines[trail.osmKey] ?: CarMapMath.trailPolylines(trail)
-            if (segments.isNotEmpty()) {
-                for (segment in segments) {
-                    var prevX = 0f
-                    var prevY = 0f
-                    segment.forEachIndexed { idx, pt ->
-                        val px = CarMapMath.projectLon(pt.lon, z, cTileX, pivotX, baseTilePx)
-                        val py = CarMapMath.projectLat(pt.lat, z, cTileY, pivotY, baseTilePx)
-                        if (idx > 0) {
-                            val d = CarMapMath.pointToSegmentDistance(x, y, prevX, prevY, px, py)
-                            if (d < bestDist) {
-                                bestDist = d
-                                bestTrail = trail
-                            }
-                        }
-                        prevX = px
-                        prevY = py
-                    }
-                }
-            } else if (CarTemplateHelpers.isValidCoordinate(trail.centerLat, trail.centerLon)) {
-                val px = CarMapMath.projectLon(trail.centerLon, z, cTileX, pivotX, baseTilePx)
-                val py = CarMapMath.projectLat(trail.centerLat, z, cTileY, pivotY, baseTilePx)
-                val d = hypot((x - px).toDouble(), (y - py).toDouble()).toFloat()
-                if (d < bestDist) {
-                    bestDist = d
-                    bestTrail = trail
-                }
-            }
-        }
-        return bestTrail
-    }
+    ): Trail? = CarMapMath.findHitTrail(
+        trails = trails,
+        cachedPolylines = cachedPolylines,
+        cameraState = cameraState,
+        x = x,
+        y = y,
+        viewport = viewport,
+        baseTilePx = baseTilePx,
+        hitThresholdPx = hitThresholdPx
+    )
 
     fun release() {
         tileFetchJob?.cancel()
@@ -369,12 +378,17 @@ class CarTrailMapSurfaceRenderer(
         val cTileY = WebMercatorUtils.latToTileY(cameraState.centerLat, z)
 
         if (CarTemplateHelpers.isValidCoordinate(originLat, originLon)) {
-            val ox = CarMapMath.projectLon(originLon, z, cTileX, pivotX, baseTilePx)
-            val oy = CarMapMath.projectLat(originLat, z, cTileY, pivotY, baseTilePx)
             painter.drawRangeCircle(canvas, originLat, originLon, 10.0, z, cTileX, cTileY, pivotX, pivotY, baseTilePx, scale, isDarkMode)
-            if (hasLiveLocation) {
+            if (hasLiveLocation && !CarTemplateHelpers.isValidCoordinate(userLat, userLon)) {
+                val ox = CarMapMath.projectLon(originLon, z, cTileX, pivotX, baseTilePx)
+                val oy = CarMapMath.projectLat(originLat, z, cTileY, pivotY, baseTilePx)
                 painter.drawUserLocationDot(canvas, ox, oy, scale)
             }
+        }
+        if (CarTemplateHelpers.isValidCoordinate(userLat, userLon)) {
+            val ux = CarMapMath.projectLon(userLon, z, cTileX, pivotX, baseTilePx)
+            val uy = CarMapMath.projectLat(userLat, z, cTileY, pivotY, baseTilePx)
+            painter.drawUserLocationDot(canvas, ux, uy, scale)
         }
 
         val selected = selectedTrail()

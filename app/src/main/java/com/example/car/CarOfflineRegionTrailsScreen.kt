@@ -42,7 +42,7 @@ class CarOfflineRegionTrailsScreen(
         screenScope = screenScope,
         injectedRenderer = mapSurfaceRenderer,
         onTrailTapped = ::onTrailTappedOnMap,
-        onGeometryHydrated = { syncMapRenderer(recenterCamera = true) }
+        onGeometryHydrated = { syncMapRenderer(recenterCamera = false) }
     )
 
     init {
@@ -143,15 +143,15 @@ class CarOfflineRegionTrailsScreen(
         }
         val currentError = errorMessage
         if (!isLoading && currentError != null && loadedFeed == null) {
+            val retryActionBuilder = Action.Builder()
+                .setTitle(carContext.getString(R.string.car_action_retry))
+                .setOnClickListener { loadTrails() }
+            if (CarTemplateHelpers.supportsPrimaryActionFlag(carContext)) {
+                retryActionBuilder.setFlags(Action.FLAG_PRIMARY)
+            }
             return MessageTemplate.Builder(currentError)
                 .setCompatHeader(carContext, regionTitle, Action.BACK)
-                .addAction(
-                    Action.Builder()
-                        .setTitle(carContext.getString(R.string.car_action_retry))
-                        .setFlags(Action.FLAG_PRIMARY)
-                        .setOnClickListener { loadTrails() }
-                        .build()
-                )
+                .addAction(retryActionBuilder.build())
                 .build()
         }
 
@@ -174,7 +174,8 @@ class CarOfflineRegionTrailsScreen(
                 actionStrip = actionStrip,
                 canShowLocationDot = canShowLocationDot,
                 title = regionTitle,
-                startHeaderAction = Action.BACK
+                startHeaderAction = Action.BACK,
+                onRecenterUserLocation = mapHost::centerOnUserLocation
             )
         }
 
@@ -192,7 +193,8 @@ class CarOfflineRegionTrailsScreen(
             canShowLocationDot = canShowLocationDot,
             onRefresh = { loadTrails() },
             onSelectTrail = ::selectAndCenterTrail,
-            startHeaderAction = Action.BACK
+            startHeaderAction = Action.BACK,
+            onRecenterUserLocation = mapHost::centerOnUserLocation
         )
     }
 

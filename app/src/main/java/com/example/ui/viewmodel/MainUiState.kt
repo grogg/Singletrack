@@ -7,6 +7,7 @@ import com.example.data.health.HealthConnectStatus
 import com.example.domain.model.ActiveRideMetrics
 import com.example.domain.model.BleSensorUiState
 import com.example.domain.model.CompletedTrailLog
+import com.example.domain.model.GeoPoint
 import com.example.domain.model.GpxNavigationState
 import com.example.domain.model.LocationPlace
 import com.example.domain.model.MeasurementUnit
@@ -40,6 +41,7 @@ data class MainUiState(
     val isLocating: Boolean = false,
     val locationUnavailableReason: String? = null,
     val activeLocation: LocationPlace? = null,
+    val lastKnownUserLocation: GeoPoint? = null,
     val trails: List<Trail> = emptyList(),
     val filteredTrails: List<Trail> = emptyList(),
     val selectedDifficulty: TrailDifficulty? = null,
@@ -99,6 +101,7 @@ data class ExploreUiState(
     val isLocating: Boolean = false,
     val locationUnavailableReason: String? = null,
     val activeLocation: LocationPlace? = null,
+    val lastKnownUserLocation: GeoPoint? = null,
     val trails: List<Trail> = emptyList(),
     val filteredTrails: List<Trail> = emptyList(),
     val selectedDifficulty: TrailDifficulty? = null,
@@ -121,6 +124,7 @@ internal fun MainUiState.toExploreUiState(): ExploreUiState = ExploreUiState(
     isLocating = isLocating,
     locationUnavailableReason = locationUnavailableReason,
     activeLocation = activeLocation,
+    lastKnownUserLocation = lastKnownUserLocation,
     trails = trails,
     filteredTrails = filteredTrails,
     selectedDifficulty = selectedDifficulty,

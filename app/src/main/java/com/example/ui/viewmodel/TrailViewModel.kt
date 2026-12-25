@@ -377,6 +377,8 @@ class TrailViewModel(application: Application) : AndroidViewModel(application) {
 
     fun locateAndScanCurrentPosition(forceRefresh: Boolean = false) =
         discoveryController.locateAndScanCurrentPosition(forceRefresh)
+    suspend fun resolveCurrentUserLocation(): com.example.domain.model.GeoPoint? =
+        discoveryController.resolveCurrentUserLocation()
 
     fun downloadCurrentGpsRegionForOffline() =
         discoveryController.locateAndDownloadCurrentPosition()

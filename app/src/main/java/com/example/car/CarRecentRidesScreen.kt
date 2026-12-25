@@ -142,6 +142,7 @@ class CarRecentRidesScreen(
                         .setTitle(rideTitle)
                         .addText(summary)
                         .addText(dateLine)
+                        .setBrowsable(true)
                         .setOnClickListener {
                             CarTemplateHelpers.safePush(
                                 screenManager,
@@ -220,21 +221,21 @@ class CarRideDetailScreen(
             CarTemplateHelpers.isValidCoordinate(it.lat, it.lon)
         }
         if (startPoint != null) {
-            paneBuilder.addAction(
-                Action.Builder()
-                    .setTitle(carContext.getString(R.string.car_action_drive_to_start))
-                    .setBackgroundColor(CarColor.PRIMARY)
-                    .setFlags(Action.FLAG_PRIMARY)
-                    .setOnClickListener {
-                        CarTemplateHelpers.navigateToTrailhead(
-                            carContext = carContext,
-                            lat = startPoint.lat,
-                            lon = startPoint.lon,
-                            label = rideTitle
-                        )
-                    }
-                    .build()
-            )
+            val actionBuilder = Action.Builder()
+                .setTitle(carContext.getString(R.string.car_action_drive_to_start))
+                .setBackgroundColor(CarColor.PRIMARY)
+                .setOnClickListener {
+                    CarTemplateHelpers.navigateToTrailhead(
+                        carContext = carContext,
+                        lat = startPoint.lat,
+                        lon = startPoint.lon,
+                        label = rideTitle
+                    )
+                }
+            if (CarTemplateHelpers.supportsPrimaryActionFlag(carContext)) {
+                actionBuilder.setFlags(Action.FLAG_PRIMARY)
+            }
+            paneBuilder.addAction(actionBuilder.build())
         }
 
         return PaneTemplate.Builder(paneBuilder.build())

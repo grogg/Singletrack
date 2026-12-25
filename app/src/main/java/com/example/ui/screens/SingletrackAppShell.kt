@@ -191,6 +191,7 @@ internal fun SingletrackScaffoldShell(
                             state.isLocating,
                             state.locationUnavailableReason,
                             state.activeLocation,
+                            state.lastKnownUserLocation,
                             state.trails,
                             state.filteredTrails,
                             state.selectedDifficulty,

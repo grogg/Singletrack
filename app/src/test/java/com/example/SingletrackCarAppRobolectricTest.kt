@@ -230,8 +230,18 @@ class SingletrackCarAppRobolectricTest {
         val template = screen.onGetTemplate()
         assertTrue(template is MessageTemplate)
         val msg = template as MessageTemplate
-        assertTrue(msg.actions.any { it.title?.toString() == context.getString(R.string.car_action_grant_location) })
-        assertTrue(msg.actions.any { it.title?.toString() == context.getString(R.string.car_action_offline) })
+        val allowAction = msg.actions.firstOrNull { it.title?.toString() == context.getString(R.string.car_action_grant_location) }
+        val offlineAction = msg.actions.firstOrNull { it.title?.toString() == context.getString(R.string.car_action_offline) }
+        assertNotNull(allowAction)
+        assertNotNull(offlineAction)
+        assertTrue(
+            "Allow Location triggers phone permission dialog and must use ParkedOnlyOnClickListener",
+            allowAction!!.onClickDelegate?.isParkedOnly == true
+        )
+        assertFalse(
+            "Offline Regions browser must remain usable while driving",
+            offlineAction!!.onClickDelegate?.isParkedOnly == true
+        )
         assertBundlerRoundTrip(msg)
     }
 
@@ -1070,6 +1080,151 @@ class SingletrackCarAppRobolectricTest {
         sessionController.moveToState(Lifecycle.State.DESTROYED)
     }
 
+    @Test
+    fun `recenter button centers on user location while trail tap centers on trail and hydration preserves camera`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val testCarContext = createTestCarContext(context, apiLevel = 7)
+        val trail1 = sampleTrail("way/t1", "West Trail", TrailDifficulty.EASY).copy(
+            centerLat = 38.5800,
+            centerLon = -109.6100
+        )
+        val trail2 = sampleTrailWithGeometry(
+            key = "way/t2",
+            name = "East Trail",
+            difficulty = TrailDifficulty.ADVANCED,
+            points = listOf(GeoPoint(38.6200, -109.4200), GeoPoint(38.6400, -109.4000))
+        )
+        val hydratedPoints = listOf(GeoPoint(38.5750, -109.6150), GeoPoint(38.5850, -109.6050))
+        val userLat = 38.5200
+        val userLon = -109.5400
+
+        val fakeDataSource = FakeCarTrailDataSource(
+            nearbyFeed = CarTrailFeed.Loaded(
+                originLabel = "Region Center",
+                originLat = 38.5700,
+                originLon = -109.5500,
+                trails = listOf(trail1, trail2),
+                isFromOfflineCache = true,
+                hasLiveLocation = true,
+                userLat = userLat,
+                userLon = userLon
+            ),
+            locationPermissionGranted = true,
+            trailGeometryOverride = mapOf("way/t1" to hydratedPoints)
+        )
+        val renderer = CarTrailMapSurfaceRenderer(context = context, isDarkMode = false)
+        renderer.onSurfaceAvailable(SurfaceContainer(null, 1280, 720, 160))
+        renderer.onVisibleAreaChanged(Rect(520, 72, 1256, 688))
+
+        val screen = CarNearbyTrailsScreen(testCarContext, fakeDataSource, renderer)
+        ScreenController(screen).moveToState(Lifecycle.State.RESUMED)
+        Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+
+        val mapTemplate = screen.onGetTemplate() as MapWithContentTemplate
+        val recenterAction = mapTemplate.mapController?.mapActionStrip?.actions?.get(1)
+        assertNotNull(recenterAction)
+        recenterAction!!.onClickDelegate?.sendClick(
+            object : OnDoneCallback {
+                override fun onSuccess(response: Bundleable?) = Unit
+                override fun onFailure(response: Bundleable) = Unit
+            }
+        )
+        Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+
+        val afterRecenter = renderer.currentCameraState()
+        assertEquals(userLat, afterRecenter.centerLat, 0.001)
+        assertEquals(userLon, afterRecenter.centerLon, 0.001)
+
+        // Geometry hydration completing after user recentered must not hijack camera back to trail.
+        Thread.sleep(50L)
+        Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+        val afterHydration = renderer.currentCameraState()
+        assertEquals(userLat, afterHydration.centerLat, 0.001)
+        assertEquals(userLon, afterHydration.centerLon, 0.001)
+
+        // Tapping trail #2 row centers on trail #2.
+        val rows = (mapTemplate.contentTemplate as ListTemplate).singleList?.items.orEmpty().map { it as Row }
+        rows[1].onClickDelegate?.sendClick(
+            object : OnDoneCallback {
+                override fun onSuccess(response: Bundleable?) = Unit
+                override fun onFailure(response: Bundleable) = Unit
+            }
+        )
+        Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+        assertEquals(38.6300, renderer.currentCameraState().centerLat, 0.002)
+        assertEquals(-109.4100, renderer.currentCameraState().centerLon, 0.002)
+
+        // Phone trail focus helper matches bounding box / single-point zoom semantics.
+        val singleFocus = com.example.ui.components.computeTrailFocusCamera(trail1)
+        assertEquals(trail1.centerLat, singleFocus.centerLat, 0.0001)
+        assertEquals(trail1.centerLon, singleFocus.centerLon, 0.0001)
+        val segmentFocus = com.example.ui.components.computeTrailFocusCamera(trail2)
+        assertEquals(38.6300, segmentFocus.centerLat, 0.002)
+        assertEquals(-109.4100, segmentFocus.centerLon, 0.002)
+
+        renderer.release()
+    }
+
+    @Test
+    fun `offline region map center button fetches last known user location when missing from feed`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val testCarContext = createTestCarContext(context, apiLevel = 7)
+        val region = OfflineRegion(
+            id = "region_moab_locate",
+            name = "Moab Offline",
+            centerLat = 38.5733,
+            centerLon = -109.5498,
+            radiusMiles = 15.0,
+            trailCount = 1,
+            downloadedAtMillis = 1700000000000L,
+            approxSizeBytes = 16_000L,
+            hasFullGeometry = true
+        )
+        val trail = sampleTrailWithGeometry(
+            key = "way/o1",
+            name = "Klondike",
+            difficulty = TrailDifficulty.INTERMEDIATE,
+            points = listOf(GeoPoint(38.6900, -109.7100), GeoPoint(38.7000, -109.7000))
+        )
+        val liveUserPoint = GeoPoint(38.5111, -109.4888)
+        val fakeDataSource = FakeCarTrailDataSource(
+            nearbyFeed = CarTrailFeed.PermissionMissing,
+            offlineRegionFeed = CarTrailFeed.Loaded(
+                originLabel = region.name,
+                originLat = region.centerLat,
+                originLon = region.centerLon,
+                trails = listOf(trail),
+                isFromOfflineCache = true,
+                hasLiveLocation = false
+            ),
+            locationPermissionGranted = true,
+            lastKnownUserLocationOverride = liveUserPoint
+        )
+        val renderer = CarTrailMapSurfaceRenderer(context = context, isDarkMode = false)
+        renderer.onSurfaceAvailable(SurfaceContainer(null, 1280, 720, 160))
+        renderer.onVisibleAreaChanged(Rect(520, 72, 1256, 688))
+
+        val screen = CarOfflineRegionTrailsScreen(testCarContext, region, fakeDataSource, renderer)
+        ScreenController(screen).moveToState(Lifecycle.State.RESUMED)
+        Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+
+        val mapTemplate = screen.onGetTemplate() as MapWithContentTemplate
+        val recenterAction = mapTemplate.mapController?.mapActionStrip?.actions?.get(1)
+        assertNotNull(recenterAction)
+        recenterAction!!.onClickDelegate?.sendClick(
+            object : OnDoneCallback {
+                override fun onSuccess(response: Bundleable?) = Unit
+                override fun onFailure(response: Bundleable) = Unit
+            }
+        )
+        Thread.sleep(50L)
+        Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+
+        assertEquals(liveUserPoint.lat, renderer.currentCameraState().centerLat, 0.001)
+        assertEquals(liveUserPoint.lon, renderer.currentCameraState().centerLon, 0.001)
+        renderer.release()
+    }
+
     private fun waitForLoadedMapTemplate(screen: CarOfflineRegionTrailsScreen): MapWithContentTemplate {
         val deadline = System.currentTimeMillis() + 5_000L
         while (System.currentTimeMillis() < deadline) {
@@ -1161,11 +1316,16 @@ class SingletrackCarAppRobolectricTest {
         private val regions: List<OfflineRegion> = emptyList(),
         private val rides: List<RecordedRide> = emptyList(),
         private val activeSnapshot: RideNotificationSnapshot? = null,
-        private val locationPermissionGranted: Boolean = true
+        private val locationPermissionGranted: Boolean = true,
+        private val trailGeometryOverride: Map<String, List<GeoPoint>> = emptyMap(),
+        private val lastKnownUserLocationOverride: GeoPoint? = null
     ) : CarTrailDataSource {
         override suspend fun loadNearbyTrails(forceRefresh: Boolean): CarTrailFeed = nearbyFeed
         override suspend fun loadOfflineRegions(): List<OfflineRegion> = regions
         override suspend fun loadOfflineRegionTrails(region: OfflineRegion): CarTrailFeed = offlineRegionFeed
+        override suspend fun loadTrailGeometry(trail: Trail): List<GeoPoint> =
+            trailGeometryOverride[trail.osmKey].orEmpty()
+        override suspend fun getLastKnownUserLocation(): GeoPoint? = lastKnownUserLocationOverride
         override suspend fun loadRecentRides(): List<RecordedRide> = rides
         override fun currentMeasurementUnit(): MeasurementUnit = MeasurementUnit.IMPERIAL
         override fun activeRideSnapshot(): RideNotificationSnapshot? = activeSnapshot

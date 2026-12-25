@@ -11,6 +11,7 @@ import androidx.car.app.model.CarIcon
 import androidx.car.app.model.CarLocation
 import androidx.car.app.model.ListTemplate
 import androidx.car.app.model.MessageTemplate
+import androidx.car.app.model.ParkedOnlyOnClickListener
 import androidx.car.app.model.Place
 import androidx.car.app.model.PlaceListMapTemplate
 import androidx.car.app.model.PlaceMarker
@@ -56,7 +57,7 @@ internal object CarNearbyMapTemplates {
                     )
                 )
             }
-        if (selectedDifficulty != null) {
+        if (selectedDifficulty != null && CarTemplateHelpers.supportsPrimaryActionFlag(carContext)) {
             filterActionBuilder.setFlags(Action.FLAG_PRIMARY)
         }
 
@@ -96,7 +97,8 @@ internal object CarNearbyMapTemplates {
 
     fun buildMapController(
         carContext: CarContext,
-        renderer: CarTrailMapSurfaceRenderer
+        renderer: CarTrailMapSurfaceRenderer,
+        onRecenterUserLocation: () -> Unit = renderer::recenterOnUserLocation
     ): MapController {
         val zoomInIcon = CarIcon.Builder(
             IconCompat.createWithResource(carContext, R.drawable.ic_car_zoom_in)
@@ -113,7 +115,7 @@ internal object CarNearbyMapTemplates {
             .addAction(
                 Action.Builder()
                     .setIcon(recenterIcon)
-                    .setOnClickListener { renderer.recenterOnSelectedTrail() }
+                    .setOnClickListener(onRecenterUserLocation)
                     .build()
             )
             .addAction(
@@ -141,7 +143,8 @@ internal object CarNearbyMapTemplates {
         actionStrip: ActionStrip,
         canShowLocationDot: Boolean,
         title: CharSequence = carContext.getString(R.string.car_title_nearby_trails),
-        startHeaderAction: Action = Action.APP_ICON
+        startHeaderAction: Action = Action.APP_ICON,
+        onRecenterUserLocation: () -> Unit = { renderer?.recenterOnUserLocation() }
     ): Template {
         if (renderer != null) {
             val loadingList = ListTemplate.Builder()
@@ -155,7 +158,7 @@ internal object CarNearbyMapTemplates {
             return MapWithContentTemplate.Builder()
                 .setContentTemplate(loadingList)
                 .setActionStrip(actionStrip)
-                .setMapController(buildMapController(carContext, renderer))
+                .setMapController(buildMapController(carContext, renderer, onRecenterUserLocation))
                 .build()
         }
 
@@ -182,7 +185,8 @@ internal object CarNearbyMapTemplates {
         canShowLocationDot: Boolean,
         onRefresh: () -> Unit,
         onSelectTrail: (Trail) -> Unit,
-        startHeaderAction: Action = Action.APP_ICON
+        startHeaderAction: Action = Action.APP_ICON,
+        onRecenterUserLocation: () -> Unit = { renderer?.recenterOnUserLocation() }
     ): Template {
         val baseTitle = loaded.originLabel.trim().ifBlank {
             carContext.getString(R.string.car_title_nearby_trails)
@@ -237,7 +241,7 @@ internal object CarNearbyMapTemplates {
             return MapWithContentTemplate.Builder()
                 .setContentTemplate(listBuilder.build())
                 .setActionStrip(actionStrip)
-                .setMapController(buildMapController(carContext, renderer))
+                .setMapController(buildMapController(carContext, renderer, onRecenterUserLocation))
                 .build()
         }
 
@@ -286,44 +290,46 @@ internal object CarNearbyMapTemplates {
         dataSource: CarTrailDataSource,
         onPermissionGranted: () -> Unit
     ): Template {
-        return MessageTemplate.Builder(carContext.getString(R.string.car_location_permission_message))
-            .setCompatHeader(carContext, carContext.getString(R.string.app_name), Action.APP_ICON)
-            .addAction(
-                Action.Builder()
-                    .setTitle(carContext.getString(R.string.car_action_grant_location))
-                    .setFlags(Action.FLAG_PRIMARY)
-                    .setOnClickListener {
-                        runCatching {
-                            carContext.requestPermissions(
-                                listOf(
-                                    Manifest.permission.ACCESS_FINE_LOCATION,
-                                    Manifest.permission.ACCESS_COARSE_LOCATION
-                                )
-                            ) { approvedPermissions, _ ->
-                                if (approvedPermissions.isNotEmpty()) {
-                                    onPermissionGranted()
-                                } else {
-                                    runCatching {
-                                        CarToast.makeText(
-                                            carContext,
-                                            carContext.getString(R.string.car_permission_phone_hint),
-                                            CarToast.LENGTH_LONG
-                                        ).show()
-                                    }
+        val allowActionBuilder = Action.Builder()
+            .setTitle(carContext.getString(R.string.car_action_grant_location))
+            .setOnClickListener(
+                ParkedOnlyOnClickListener.create {
+                    runCatching {
+                        carContext.requestPermissions(
+                            listOf(
+                                Manifest.permission.ACCESS_FINE_LOCATION,
+                                Manifest.permission.ACCESS_COARSE_LOCATION
+                            )
+                        ) { approvedPermissions, _ ->
+                            if (approvedPermissions.isNotEmpty()) {
+                                onPermissionGranted()
+                            } else {
+                                runCatching {
+                                    CarToast.makeText(
+                                        carContext,
+                                        carContext.getString(R.string.car_permission_phone_hint),
+                                        CarToast.LENGTH_LONG
+                                    ).show()
                                 }
                             }
-                        }.onFailure {
-                            runCatching {
-                                CarToast.makeText(
-                                    carContext,
-                                    carContext.getString(R.string.car_permission_phone_hint),
-                                    CarToast.LENGTH_LONG
-                                ).show()
-                            }
+                        }
+                    }.onFailure {
+                        runCatching {
+                            CarToast.makeText(
+                                carContext,
+                                carContext.getString(R.string.car_permission_phone_hint),
+                                CarToast.LENGTH_LONG
+                            ).show()
                         }
                     }
-                    .build()
+                }
             )
+        if (CarTemplateHelpers.supportsPrimaryActionFlag(carContext)) {
+            allowActionBuilder.setFlags(Action.FLAG_PRIMARY)
+        }
+        return MessageTemplate.Builder(carContext.getString(R.string.car_location_permission_message))
+            .setCompatHeader(carContext, carContext.getString(R.string.app_name), Action.APP_ICON)
+            .addAction(allowActionBuilder.build())
             .addAction(
                 Action.Builder()
                     .setTitle(carContext.getString(R.string.car_action_offline))
@@ -348,15 +354,15 @@ internal object CarNearbyMapTemplates {
         val safeMessage = message.trim().ifBlank {
             carContext.getString(R.string.car_location_unavailable_message)
         }
+        val refreshActionBuilder = Action.Builder()
+            .setTitle(carContext.getString(R.string.car_action_refresh))
+            .setOnClickListener(onRefresh)
+        if (CarTemplateHelpers.supportsPrimaryActionFlag(carContext)) {
+            refreshActionBuilder.setFlags(Action.FLAG_PRIMARY)
+        }
         return MessageTemplate.Builder(safeMessage)
             .setCompatHeader(carContext, carContext.getString(R.string.app_name), Action.APP_ICON)
-            .addAction(
-                Action.Builder()
-                    .setTitle(carContext.getString(R.string.car_action_refresh))
-                    .setFlags(Action.FLAG_PRIMARY)
-                    .setOnClickListener(onRefresh)
-                    .build()
-            )
+            .addAction(refreshActionBuilder.build())
             .addAction(
                 Action.Builder()
                     .setTitle(carContext.getString(R.string.car_action_offline))

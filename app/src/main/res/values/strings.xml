@@ -38,7 +38,7 @@
     <string name="car_empty_filtered_trails">No %1$s trails found nearby. Open Difficulty to show all trails.</string>
     <string name="car_empty_offline_regions">No offline trail regions downloaded yet. Save a region on your phone before heading out.</string>
     <string name="car_empty_recent_rides">No recorded MTB rides yet.</string>
-    <string name="car_location_permission_message">Location permission is needed to find nearby trailheads and show your position on the map, or browse saved Offline Regions.</string>
+    <string name="car_location_permission_message">Location permission is needed to find nearby trailheads and show your position on the map. Grant it when parked, or browse saved Offline Regions.</string>
     <string name="car_permission_phone_hint">Check your phone when safely parked to finish granting location permission.</string>
     <string name="car_location_unavailable_message">Waiting for GPS fix. Check location services or browse saved Offline Regions.</string>
     <string name="car_offline_region_error_message">Unable to load trails for this offline region. Tap Retry to try again.</string>

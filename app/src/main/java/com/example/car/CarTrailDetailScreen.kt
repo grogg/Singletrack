@@ -84,21 +84,21 @@ class CarTrailDetailScreen(
             )
 
         if (CarTemplateHelpers.isValidCoordinate(trail.centerLat, trail.centerLon)) {
-            paneBuilder.addAction(
-                Action.Builder()
-                    .setTitle(carContext.getString(R.string.car_action_drive_to_trailhead))
-                    .setBackgroundColor(CarColor.PRIMARY)
-                    .setFlags(Action.FLAG_PRIMARY)
-                    .setOnClickListener {
-                        CarTemplateHelpers.navigateToTrailhead(
-                            carContext = carContext,
-                            lat = trail.centerLat,
-                            lon = trail.centerLon,
-                            label = trailTitle
-                        )
-                    }
-                    .build()
-            )
+            val actionBuilder = Action.Builder()
+                .setTitle(carContext.getString(R.string.car_action_drive_to_trailhead))
+                .setBackgroundColor(CarColor.PRIMARY)
+                .setOnClickListener {
+                    CarTemplateHelpers.navigateToTrailhead(
+                        carContext = carContext,
+                        lat = trail.centerLat,
+                        lon = trail.centerLon,
+                        label = trailTitle
+                    )
+                }
+            if (CarTemplateHelpers.supportsPrimaryActionFlag(carContext)) {
+                actionBuilder.setFlags(Action.FLAG_PRIMARY)
+            }
+            paneBuilder.addAction(actionBuilder.build())
         }
 
         return PaneTemplate.Builder(paneBuilder.build())

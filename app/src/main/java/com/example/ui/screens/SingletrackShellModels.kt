@@ -144,6 +144,7 @@ internal fun ExplorePane(
         onSelectViewMode = viewModel::setViewMode,
         onOpenTrailDetail = viewModel::openTrailDetail,
         onExpandFullScreenMap = actions.onExpandFullScreenMap,
+        onResolveUserLocation = viewModel::resolveCurrentUserLocation,
         modifier = modifier,
         topInset = paneTopInset,
         bottomInset = bottomInset

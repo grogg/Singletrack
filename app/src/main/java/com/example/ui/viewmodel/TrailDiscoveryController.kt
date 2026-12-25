@@ -5,6 +5,7 @@ import com.example.data.location.DeviceLocationResult
 import com.example.data.location.LocationProvider
 import com.example.data.repository.GeoUtils
 import com.example.data.repository.TrailRepository
+import com.example.domain.model.GeoPoint
 import com.example.domain.model.LocationPlace
 import com.example.domain.model.OfflineRegion
 import com.example.domain.model.Trail
@@ -94,7 +95,12 @@ internal class TrailDiscoveryController(
             } ?: locationProvider.getBestLastKnownLocation(resolveLabel = true, fusedTimeoutMs = 200L)
             when (result) {
                 is DeviceLocationResult.Success -> {
-                    uiState.update { it.copy(hasLocationPermission = true) }
+                    uiState.update {
+                        it.copy(
+                            hasLocationPermission = true,
+                            lastKnownUserLocation = GeoPoint(result.lat, result.lon)
+                        )
+                    }
                     downloadRegionForOffline(result.label, result.lat, result.lon)
                 }
                 is DeviceLocationResult.PermissionMissing -> {
@@ -153,6 +159,7 @@ internal class TrailDiscoveryController(
                                 currentDestination = AppDestination.EXPLORE,
                                 isLocating = false,
                                 activeLocation = place,
+                                lastKnownUserLocation = GeoPoint(result.lat, result.lon),
                                 hasLocationPermission = true,
                                 isCurrentAreaSavedOffline = isLocationSavedOffline(place, it.offlineRegions),
                                 trails = emptyList(),
@@ -173,16 +180,11 @@ internal class TrailDiscoveryController(
                             val resolvedLabel = locationProvider.reverseGeocodeLabel(place.lat, place.lon)
                             if (resolvedLabel.isNotBlank() && resolvedLabel != place.name) {
                                 uiState.update { state ->
-                                    val current = state.activeLocation
-                                    if (current != null &&
-                                        current.isCurrentGps &&
-                                        kotlin.math.abs(current.lat - place.lat) < 1e-5 &&
-                                        kotlin.math.abs(current.lon - place.lon) < 1e-5
-                                    ) {
-                                        state.copy(activeLocation = current.copy(name = resolvedLabel))
-                                    } else {
-                                        state
-                                    }
+                                    val cur = state.activeLocation ?: return@update state
+                                    val matches = cur.isCurrentGps &&
+                                        kotlin.math.abs(cur.lat - place.lat) < 1e-5 &&
+                                        kotlin.math.abs(cur.lon - place.lon) < 1e-5
+                                    if (matches) state.copy(activeLocation = cur.copy(name = resolvedLabel)) else state
                                 }
                             }
                         }
@@ -200,36 +202,12 @@ internal class TrailDiscoveryController(
                         }
                     }
 
-                    is DeviceLocationResult.Unavailable -> {
-                        val msg = "Unable to acquire a GPS fix right now. Ensure device location is on or pick a riding area."
-                        uiState.update {
-                            it.copy(
-                                isLocating = false,
-                                locationUnavailableReason = msg,
-                                snackbarMessage = if (it.activeLocation != null) {
-                                    "Unable to acquire current GPS location. Ensure device location is enabled."
-                                } else {
-                                    it.snackbarMessage
-                                }
-                            )
-                        }
-                    }
+                    is DeviceLocationResult.Unavailable -> reportLocateUnavailable()
                 }
             } catch (ce: CancellationException) {
                 throw ce
             } catch (_: Exception) {
-                val msg = "Unable to acquire a GPS fix right now. Ensure device location is on or pick a riding area."
-                uiState.update {
-                    it.copy(
-                        isLocating = false,
-                        locationUnavailableReason = msg,
-                        snackbarMessage = if (it.activeLocation != null) {
-                            "Unable to acquire current GPS location. Ensure device location is enabled."
-                        } else {
-                            it.snackbarMessage
-                        }
-                    )
-                }
+                reportLocateUnavailable()
             } finally {
                 if (thisJob != null && locateJob === thisJob && uiState.value.isLocating) {
                     uiState.update { it.copy(isLocating = false) }
@@ -340,25 +318,11 @@ internal class TrailDiscoveryController(
                             trailErrorMessage = null
                         )
                     }
-                }.onFailure { error ->
-                    uiState.update {
-                        it.copy(
-                            isLoadingTrails = false,
-                            trailErrorMessage = error.localizedMessage
-                                ?: "Could not reach OpenStreetMap Overpass servers. Check your connection or open an Offline Region."
-                        )
-                    }
-                }
+                }.onFailure(::reportScanFailure)
             } catch (ce: CancellationException) {
                 throw ce
             } catch (error: Exception) {
-                uiState.update {
-                    it.copy(
-                        isLoadingTrails = false,
-                        trailErrorMessage = error.localizedMessage
-                            ?: "Could not reach OpenStreetMap Overpass servers. Check your connection or open an Offline Region."
-                    )
-                }
+                reportScanFailure(error)
             } finally {
                 if (thisJob != null && trailScanJob === thisJob && uiState.value.isLoadingTrails) {
                     uiState.update { it.copy(isLoadingTrails = false) }
@@ -470,10 +434,48 @@ internal class TrailDiscoveryController(
     }
 
     fun deleteOfflineRegion(regionId: String) = offlineAndPlace.deleteOfflineRegion(regionId)
-
     fun updatePlaceSearchQuery(query: String) = offlineAndPlace.updatePlaceSearchQuery(query)
-
     fun searchPlaces() = offlineAndPlace.searchPlaces()
+
+    suspend fun resolveCurrentUserLocation(): GeoPoint? {
+        if (!locationProvider.hasLocationPermission()) return null
+        val cached = withTimeoutOrNull(QUICK_LOCATE_MS) {
+            locationProvider.getBestLastKnownLocation(resolveLabel = false, fusedTimeoutMs = 300L)
+        }
+        val best = when (cached) {
+            is DeviceLocationResult.Success -> cached
+            is DeviceLocationResult.PermissionMissing -> {
+                uiState.update { it.copy(hasLocationPermission = false) }
+                return null
+            }
+            else -> withTimeoutOrNull(LOCATE_TIMEOUT_MS) {
+                locationProvider.getCurrentLocation(resolveLabel = false, forceFreshFix = true)
+            }
+        }
+        return if (best is DeviceLocationResult.Success) {
+            GeoPoint(best.lat, best.lon).also { pt ->
+                uiState.update { it.copy(hasLocationPermission = true, lastKnownUserLocation = pt) }
+            }
+        } else {
+            uiState.value.lastKnownUserLocation
+        }
+    }
+
+    private fun reportScanFailure(error: Throwable) {
+        val msg = error.localizedMessage ?: "Could not reach OpenStreetMap Overpass servers. Check your connection or open an Offline Region."
+        uiState.update { it.copy(isLoadingTrails = false, trailErrorMessage = msg) }
+    }
+
+    private fun reportLocateUnavailable() {
+        val msg = "Unable to acquire a GPS fix right now. Ensure device location is on or pick a riding area."
+        uiState.update {
+            it.copy(
+                isLocating = false,
+                locationUnavailableReason = msg,
+                snackbarMessage = if (it.activeLocation != null) "Unable to acquire current GPS location. Ensure device location is enabled." else it.snackbarMessage
+            )
+        }
+    }
 
     fun clear() {
         locateJob?.cancel()
@@ -484,6 +486,7 @@ internal class TrailDiscoveryController(
     }
 
     private companion object {
+        const val QUICK_LOCATE_MS = 1_500L
         const val LOCATE_TIMEOUT_MS = 6_000L
         const val TRAIL_SCAN_TIMEOUT_MS = 21_000L
     }

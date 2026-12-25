@@ -94,6 +94,7 @@ class CarOfflineRegionsScreen(
                     .setTitle(regionTitle)
                     .addText("${region.trailCount.coerceAtLeast(0)} trails • $radiusLabel radius")
                     .addText("$geomLabel • ${FormatUtils.formatBytes(safeBytes)}")
+                    .setBrowsable(true)
                     .setOnClickListener {
                         CarTemplateHelpers.safePush(
                             screenManager,

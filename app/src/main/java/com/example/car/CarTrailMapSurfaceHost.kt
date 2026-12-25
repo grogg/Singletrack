@@ -25,6 +25,7 @@ internal class CarTrailMapSurfaceHost(
 ) {
     private val ownerToken = Any()
     private var geometryJob: Job? = null
+    private var locateJob: Job? = null
     private val hydratedTrails = LinkedHashMap<String, Trail>()
     private val geometryAttemptedKeys = HashSet<String>()
 
@@ -72,6 +73,7 @@ internal class CarTrailMapSurfaceHost(
 
     fun release() {
         geometryJob?.cancel()
+        locateJob?.cancel()
         val renderer = injectedRenderer ?: sessionRenderers[carContext]?.renderer ?: return
         if (clearOwnerIfMatches(renderer, ownerToken)) {
             renderer.setOnTrailTappedListener {}
@@ -107,8 +109,30 @@ internal class CarTrailMapSurfaceHost(
             originLat = loaded.originLat,
             originLon = loaded.originLon,
             hasLiveLocation = hasLiveLocation,
-            recenterCamera = recenterCamera || transferred
+            recenterCamera = recenterCamera || transferred,
+            userLat = loaded.userLat,
+            userLon = loaded.userLon
         )
+    }
+
+    fun centerOnUserLocation() {
+        val renderer = resolveRenderer() ?: return
+        renderer.recenterOnUserLocation()
+        if (!renderer.hasExplicitUserLocation() && dataSource.hasLocationPermission()) {
+            locateJob?.cancel()
+            locateJob = screenScope.launch {
+                val userPoint = try {
+                    dataSource.getLastKnownUserLocation()
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (_: Exception) {
+                    null
+                } ?: return@launch
+                if (activeOwnerFor(renderer) === ownerToken) {
+                    renderer.updateUserLocation(userPoint.lat, userPoint.lon, recenter = true)
+                }
+            }
+        }
     }
 
     fun ensureTrailOutlineLoaded(trail: Trail) {

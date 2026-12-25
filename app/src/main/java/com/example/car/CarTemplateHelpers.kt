@@ -36,6 +36,9 @@ internal object CarTemplateHelpers {
     private fun supportsHeaderApi(carContext: CarContext): Boolean =
         runCatching { carContext.carAppApiLevel >= 5 }.getOrDefault(false)
 
+    fun supportsPrimaryActionFlag(carContext: CarContext): Boolean =
+        runCatching { carContext.carAppApiLevel >= 4 }.getOrDefault(false)
+
     fun buildCompatHeader(
         title: CharSequence,
         startHeaderAction: Action,

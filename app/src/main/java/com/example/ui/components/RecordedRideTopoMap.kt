@@ -13,6 +13,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.CenterFocusStrong
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -300,7 +302,8 @@ fun RecordedRideTopoMap(
                         rotationDegrees = 0f
                     },
                     recenterTag = "ride_map_recenter_button",
-                    recenterContentDescription = "Recenter ride route"
+                    recenterContentDescription = "Fit ride route",
+                    recenterIcon = Icons.Filled.CenterFocusStrong
                 )
             }
         }

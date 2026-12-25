@@ -24,6 +24,7 @@ import androidx.compose.runtime.mutableDoubleStateOf
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -57,11 +58,14 @@ import com.example.domain.model.LocationPlace
 import com.example.domain.model.MeasurementUnit
 import com.example.domain.model.Trail
 import com.example.ui.theme.PineDeep
+import com.example.ui.theme.RiderBeaconBlue
 import com.example.ui.theme.SelectedTrailOrange
 import com.example.ui.theme.SelectedTrailOrangeGlow
 import com.example.ui.theme.Terracotta
 import com.example.ui.theme.TopoMapFallbackDark
 import com.example.ui.theme.TopoMapFallbackLight
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 
 @Composable
 fun TrailRadarMap(
@@ -72,10 +76,13 @@ fun TrailRadarMap(
     isFullScreen: Boolean = false,
     onToggleFullScreen: (() -> Unit)? = null,
     initialSelectedTrail: Trail? = null,
-    measurementUnit: MeasurementUnit = MeasurementUnit.IMPERIAL
+    measurementUnit: MeasurementUnit = MeasurementUnit.IMPERIAL,
+    userLocation: GeoPoint? = null,
+    onResolveUserLocation: (suspend () -> GeoPoint?)? = null
 ) {
     val context = LocalContext.current
     val density = LocalDensity.current
+    val coroutineScope = rememberCoroutineScope()
     val tileLoader = remember(context) { TopoTileLoader(context) }
     val textMeasurer = rememberTextMeasurer()
 
@@ -97,7 +104,17 @@ fun TrailRadarMap(
     }
 
     var canvasSize by remember { mutableStateOf(IntSize.Zero) }
+    var resolvedUserLocation by remember { mutableStateOf<GeoPoint?>(null) }
+    var resolveLocationJob by remember { mutableStateOf<Job?>(null) }
+    val effectiveUserLocation = when {
+        origin.isCurrentGps -> GeoPoint(origin.lat, origin.lon)
+        userLocation != null -> userLocation
+        else -> resolvedUserLocation
+    }
     val latestTrails by rememberUpdatedState(trails)
+    val latestOrigin by rememberUpdatedState(origin)
+    val latestUserLocation by rememberUpdatedState(userLocation)
+    val latestOnResolveUserLocation by rememberUpdatedState(onResolveUserLocation)
     val baseTilePx = with(density) { 200.dp.toPx() }
     val isDark = isSystemInDarkTheme()
     val fallbackBg = if (isDark) TopoMapFallbackDark else TopoMapFallbackLight
@@ -191,6 +208,10 @@ fun TrailRadarMap(
                             projector = projector
                         )?.let { hitTrail ->
                             selectedPinOsmKey = hitTrail.osmKey
+                            val focus = computeTrailFocusCamera(hitTrail)
+                            centerLat = focus.centerLat
+                            centerLon = focus.centerLon
+                            zoom = focus.zoom
                         }
                     }
                 }
@@ -259,15 +280,38 @@ fun TrailRadarMap(
                     )
                 }
 
-                val originOffset = projector.toUnrotatedOffset(GeoPoint(origin.lat, origin.lon))
-                drawPinMarker(
-                    center = originOffset,
-                    fillColor = Terracotta,
-                    outerRadius = 12f,
-                    innerRadius = 8f,
-                    haloColor = Terracotta.copy(alpha = 0.24f),
-                    haloRadius = 24f
-                )
+                if (origin.isCurrentGps) {
+                    val userOffset = projector.toUnrotatedOffset(GeoPoint(origin.lat, origin.lon))
+                    drawPinMarker(
+                        center = userOffset,
+                        fillColor = RiderBeaconBlue,
+                        outerRadius = 12f,
+                        innerRadius = 8f,
+                        haloColor = RiderBeaconBlue.copy(alpha = 0.24f),
+                        haloRadius = 26f
+                    )
+                } else {
+                    val originOffset = projector.toUnrotatedOffset(GeoPoint(origin.lat, origin.lon))
+                    drawPinMarker(
+                        center = originOffset,
+                        fillColor = Terracotta,
+                        outerRadius = 12f,
+                        innerRadius = 8f,
+                        haloColor = Terracotta.copy(alpha = 0.24f),
+                        haloRadius = 24f
+                    )
+                    effectiveUserLocation?.let { loc ->
+                        val userOffset = projector.toUnrotatedOffset(loc)
+                        drawPinMarker(
+                            center = userOffset,
+                            fillColor = RiderBeaconBlue,
+                            outerRadius = 11f,
+                            innerRadius = 7.5f,
+                            haloColor = RiderBeaconBlue.copy(alpha = 0.24f),
+                            haloRadius = 24f
+                        )
+                    }
+                }
             }
 
             if (isDark) {
@@ -361,13 +405,42 @@ fun TrailRadarMap(
                     zoomOutTag = "map_zoom_out_button",
                     zoomOutContentDescription = "Zoom out map",
                     onRecenter = {
-                        centerLat = startLat
-                        centerLon = startLon
-                        zoom = startZoom
                         rotationDegrees = 0f
+                        val currentLoc = when {
+                            latestOrigin.isCurrentGps -> GeoPoint(latestOrigin.lat, latestOrigin.lon)
+                            latestUserLocation != null -> latestUserLocation
+                            else -> resolvedUserLocation
+                        }
+                        if (currentLoc != null) {
+                            centerLat = currentLoc.lat
+                            centerLon = currentLoc.lon
+                            zoom = maxOf(zoom, 13.0f)
+                        } else {
+                            resolveLocationJob?.cancel()
+                            val resolver = latestOnResolveUserLocation
+                            if (resolver != null) {
+                                resolveLocationJob = coroutineScope.launch {
+                                    val found = resolver()
+                                    if (found != null) {
+                                        resolvedUserLocation = found
+                                        centerLat = found.lat
+                                        centerLon = found.lon
+                                        zoom = maxOf(zoom, 13.0f)
+                                    } else {
+                                        centerLat = latestOrigin.lat
+                                        centerLon = latestOrigin.lon
+                                        zoom = 10.8f
+                                    }
+                                }
+                            } else {
+                                centerLat = latestOrigin.lat
+                                centerLon = latestOrigin.lon
+                                zoom = 10.8f
+                            }
+                        }
                     },
                     recenterTag = "map_recenter_button",
-                    recenterContentDescription = "Recenter map"
+                    recenterContentDescription = "Center on my location"
                 )
             }
 

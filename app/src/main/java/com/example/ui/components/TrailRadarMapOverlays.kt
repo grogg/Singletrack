@@ -30,6 +30,7 @@ import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.data.repository.MapCameraState
 import com.example.data.repository.WebMercatorUtils
 import com.example.domain.model.GeoPoint
 import com.example.domain.model.MeasurementUnit
@@ -116,6 +117,26 @@ internal fun trailDifficultyColor(difficulty: TrailDifficulty): Color = when (di
     TrailDifficulty.ADVANCED -> DifficultyAdvancedColor
     TrailDifficulty.EXPERT -> DifficultyExpertColor
     TrailDifficulty.UNRATED -> DifficultyUnratedColor
+}
+
+internal fun computeTrailFocusCamera(trail: Trail): MapCameraState {
+    val points = buildList {
+        trail.routeSegments.forEach { segment ->
+            if (segment.size >= 2) addAll(segment)
+        }
+        if (isEmpty() && trail.geometry.size >= 2) {
+            addAll(trail.geometry)
+        }
+    }
+    return if (points.size >= 2) {
+        WebMercatorUtils.computeBoundingCamera(points)
+    } else {
+        MapCameraState(
+            centerLat = trail.centerLat,
+            centerLon = trail.centerLon,
+            zoom = 13.8f
+        )
+    }
 }
 
 internal fun findNearestTappedTrail(

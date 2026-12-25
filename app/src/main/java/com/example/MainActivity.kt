@@ -443,6 +443,8 @@ fun SingletrackApp(
                 onToggleFullScreen = viewModel::closeFullScreenMap,
                 initialSelectedTrail = selectedTrail,
                 measurementUnit = state.measurementUnit,
+                userLocation = state.lastKnownUserLocation,
+                onResolveUserLocation = viewModel::resolveCurrentUserLocation,
                 modifier = Modifier.fillMaxSize()
             )
         }
